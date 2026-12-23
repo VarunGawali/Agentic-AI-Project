@@ -19,3 +19,4 @@ arch
 optuna
 cvxpy
 openai
+yfinance

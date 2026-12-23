@@ -114,6 +114,44 @@ def _predict_current_vol(model, returns: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Subtle drift (shrunk, capped, decayed — not a directional bet)
+# ---------------------------------------------------------------------------
+#
+# Direction is not reliably forecastable (information coefficient ~0 on WTI),
+# so this is deliberately NOT a predictive drift model. It is a small, bounded
+# statistical nudge toward recent momentum, included only so the simulation
+# isn't forced to be perfectly flat when recent short- and medium-term returns
+# agree in sign. Three safeguards keep it from ever dominating the forecast:
+#   1. confidence is halved when the 21d and 63d mean returns disagree in sign
+#      (conflicting signals -> trust the drift less)
+#   2. the raw drift is shrunk (SHRINK) and capped relative to recent
+#      volatility (CAP_MULT * sigma_21), so it can never swamp the vol term
+#   3. it decays exponentially across the horizon (half-life HALF_LIFE_DAYS),
+#      so it only nudges the near-term and fades to ~0 further out
+_DRIFT_SHRINK = 0.25
+_DRIFT_CAP_MULT = 0.5
+_DRIFT_HALF_LIFE_DAYS = 42
+
+
+def _compute_shrunk_drift(returns: np.ndarray, horizon_days: int) -> np.ndarray:
+    """Per-day drift array of length horizon_days; shrunk, capped, and decayed."""
+    mu_21 = float(returns[-21:].mean())
+    mu_63 = float(returns[-63:].mean())
+    sigma_21 = float(returns[-21:].std())
+
+    agree = (mu_21 == 0.0) or (np.sign(mu_21) == np.sign(mu_63))
+    confidence = 1.0 if agree else 0.5
+
+    raw_drift = mu_21 * confidence * _DRIFT_SHRINK
+    cap = _DRIFT_CAP_MULT * sigma_21
+    base_drift = float(np.clip(raw_drift, -cap, cap))
+
+    days = np.arange(horizon_days, dtype=float)
+    decay = 0.5 ** (days / _DRIFT_HALF_LIFE_DAYS)
+    return base_drift * decay
+
+
+# ---------------------------------------------------------------------------
 # Public forecaster
 # ---------------------------------------------------------------------------
 
@@ -127,9 +165,11 @@ def forecast_ml_vol_t(
     nu: float = 5.0,
     vol_scale: float = 1.25,
     use_sobol: bool = True,
+    use_drift: bool = True,
 ) -> PriceForecast:
     """
-    Forecast prices via ML-predicted volatility + driftless Student-t simulation.
+    Forecast prices via ML-predicted volatility + Student-t simulation, with an
+    optional subtle drift term (see _compute_shrunk_drift).
 
     Parameters
     ----------
@@ -139,6 +179,8 @@ def forecast_ml_vol_t(
     vol_scale : calibration multiplier on predicted vol so the cone hits ~80%
                 p10-p90 coverage (XGBoost regresses toward the mean and slightly
                 under-predicts vol; ~1.25 corrects it on WTI).
+    use_drift : include the shrunk/capped/decayed momentum drift (default True).
+                Set False to fall back to the purely driftless martingale.
     """
     if horizon <= 0:
         raise ValueError("horizon must be positive")
@@ -172,7 +214,9 @@ def forecast_ml_vol_t(
 
     sigma_d = _predict_current_vol(model, returns)
 
-    # Driftless Student-t Monte Carlo: log_return = vol_scale * sigma_d * shock.
+    # Student-t Monte Carlo: log_return = drift_t + vol_scale * sigma_d * shock.
+    # drift_t is zero unless use_drift=True (see _compute_shrunk_drift docstring
+    # for why it's small, bounded, and decayed rather than a directional bet).
     shocks = generate_student_t_shocks(
         n_paths=n_paths,
         total_steps=total_steps,
@@ -180,7 +224,8 @@ def forecast_ml_vol_t(
         seed=seed,
         use_sobol=use_sobol,
     )
-    log_returns = (vol_scale * sigma_d) * shocks
+    drift = _compute_shrunk_drift(returns, total_steps) if use_drift else np.zeros(total_steps)
+    log_returns = drift[None, :] + (vol_scale * sigma_d) * shocks
     log_price = np.log(S0) + np.cumsum(log_returns, axis=1)
     daily_prices = np.exp(log_price)
 
@@ -199,7 +244,7 @@ def forecast_ml_vol_t(
         paths=paths,
         model_name="XGB-Vol-t",
         start_price=S0,
-        mu=0.0,
+        mu=float(drift[0]) if use_drift else 0.0,
         sigma=float(vol_scale * sigma_d),
         frequency="M",
         seed=seed,

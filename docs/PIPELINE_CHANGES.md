@@ -201,3 +201,77 @@ DP candidate), `api/main.py` (forward curve wiring), `frontend/src/App.jsx`
    (`engines/engines.py`, `agent/langgraph_agent.py`, `agent/orchestrator.py`).
 5. Backtest ensemble-LP vs single-LP realized cost/CVaR (expected: marginal, since
    the ensemble's edge is tail robustness, not point accuracy).
+
+---
+
+## 10. Hedge Prior + constrained LP + subtle drift + Yahoo curve
+
+Reconstructed from handwritten design notes plus the finalized EY architecture
+slides (which clarified that "DP" in the notes means a **closed-form Curve
+Diagnosis**, not a Bellman/grid dynamic-programming solve — the slide's
+"Detailed Architecture Diagram" shows `Curve Diagnosis -> Hedge Prior` and
+`Forecast Risk Diagnosis` both feeding a single `Constrained LP Optimization
+Engine (CVXPY)`).
+
+**New `engines/hedge_prior.py` — `compute_hedge_prior()`.**
+A closed-form, per-period "business-aware guide" hedge shape, read directly off
+the forecast distribution and the forward curve (no solver, no grid search):
+- **expected edge** = `E[spot_t] - forward_t` (is the forward cheap vs. forecast?)
+- **tail edge** = `p90[spot_t] - forward_t` (upside tail protection value)
+- **P(spot_t > forward_t)** from the simulated paths (probability hedging saves money)
+- **trigger signal**: `spot / 21d-MA` — `>1.03` nudges the prior up, `<0.97` nudges it down
+
+These combine (centered on a neutral 0.5 baseline) into a prior fraction per
+period, clipped to `[0, max_hedge]`. It is deliberately smooth and avoids
+erratic month-to-month swings — the goal stated in the notes.
+
+**`engines/optimizer.py` — `optimize_cvar_lp()` / `optimize_cvar_lp_params()`
+gained three parameters:**
+- `hedge_prior` (optional array) + `deviation_weight` — adds
+  `deviation_weight * ||f - hedge_prior||^2` to the objective, so the final LP
+  schedule is regularized toward the business-explainable prior shape instead of
+  being a purely scenario-driven (and potentially erratic) schedule. Turns the
+  problem into a QP; cvxpy transparently reformulates this for CLARABEL/ECOS/SCS.
+- `enforce_savings_constraint` (default `True`) — adds the hard constraint
+  `E[hedged_cost] <= E[no_hedge_cost]`, matching the notes' "most important
+  constraint: expected hedged cost mustn't exceed expected no-hedge cost."
+  **`f=0` always satisfies this with equality** (hedging nothing trivially costs
+  exactly the no-hedge baseline in expectation), so the feasible region can never
+  be empty — no infeasibility fallback is needed.
+
+Wired into `agent/langgraph_workflow.py::node_explore_collect`: `compute_hedge_prior()`
+runs before the LP solve and is passed through with `deviation_weight=0.1`; a
+failure degrades gracefully to an unregularized LP (`hedge_prior=None`).
+
+**Subtle drift reintroduced into the forecaster** (`engines/ml_vol_forecaster.py`
+— `_compute_shrunk_drift()`, `forecast_ml_vol_t(..., use_drift=True)`).
+Earlier this session the forecaster was made fully driftless because pointing ML
+at price *direction* was empirically unforecastable (IC ≈ 0) and caused a severe
+bias bug. This is **not** a reversal of that finding — it is a small, bounded,
+non-ML statistical nudge with three safeguards so it can never dominate:
+1. confidence is **halved** when `sign(mu_21) != sign(mu_63)` (21d vs 63d mean
+   return disagree — don't trust a drift signal the data itself contradicts).
+2. the raw drift is **shrunk** (`SHRINK=0.25`) and **capped** at
+   `0.5 * sigma_21` — it can never be larger than half the recent daily vol.
+3. it **decays** exponentially across the horizon (half-life 42 trading days),
+   so it only nudges the near-term and fades to ~0 by the far end.
+Smoke-tested: on a mild-uptrend synthetic series, day-0 drift (~0.0006) is ~3% of
+the volatility term (~0.018) — subtle by construction. `use_drift=False` recovers
+the exact previous driftless behavior.
+
+**Yahoo Finance forward curve** (`data/loader.py` —
+`fetch_yfinance_futures_curve()`, `load_forward_curve(..., source="yahoo")`).
+The EY slide credits "Yahoo Finance — supplies forward curve inputs for hedge
+pricing" as the forward-curve source (rather than EIA). Added as a second curve
+source alongside the existing EIA `RCLC1-4` loader: builds dated NYMEX WTI
+futures tickers (`CL<month-code><yy>.NYM`) via `yfinance`, keeps the first N
+contracts that return data, and falls back to the same flat-curve-at-spot
+behavior as the EIA path if the fetch fails. `source="eia"` (default) or
+`source="yahoo"`.
+
+**Reference backtest from the EY-presented slide (2022-2025):** Optimized
+$371.39M vs. 50%-Hedge $375.23M vs. No-Hedge $375.75M total cost — i.e. the
+constrained/prior-regularized LP beat both naive baselines on real realized
+cost, not just on paper. Re-validating this exact number against the current
+code is a good next step (the original run's exact weights/window aren't
+preserved in the notes).

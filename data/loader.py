@@ -309,17 +309,85 @@ def fetch_eia_futures_curve(
     return curve
 
 
+# NYMEX month codes used in Yahoo Finance's dated futures tickers (CLx26.NYM).
+_CME_MONTH_CODES = ["F", "G", "H", "J", "K", "M", "N", "Q", "U", "V", "X", "Z"]
+
+YFINANCE_SYMBOLS = {
+    "WTI": "CL",
+}
+
+
+def fetch_yfinance_futures_curve(
+    symbol: str = "WTI",
+    n_contracts: int = 4,
+) -> list[float]:
+    """
+    Fetch the nearest N WTI futures contracts from Yahoo Finance.
+
+    Returns [F1, F2, ... FN] (front month first). Contracts that fail to
+    return data are skipped (shorter list, possibly empty). Requires the
+    `yfinance` package; raises if unavailable or no contract returns data.
+    """
+    try:
+        import yfinance as yf
+    except ImportError as exc:
+        raise ImportError("yfinance is required. Run: pip install yfinance") from exc
+
+    symbol = symbol.upper()
+    if symbol not in YFINANCE_SYMBOLS:
+        raise ValueError(f"No Yahoo Finance futures root configured for {symbol}.")
+
+    root = YFINANCE_SYMBOLS[symbol]
+    now = pd.Timestamp.utcnow()
+
+    # Build the next n_contracts+2 month tickers (skip a couple if any fail to
+    # return data, e.g. thinly-traded far months) and keep the first n_contracts
+    # that return a price.
+    candidates = []
+    y, m = now.year, now.month
+    for _ in range(n_contracts + 4):
+        code = _CME_MONTH_CODES[m - 1]
+        yy = str(y)[-2:]
+        candidates.append(f"{root}{code}{yy}.NYM")
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+
+    curve: list[float] = []
+    for ticker in candidates:
+        if len(curve) >= n_contracts:
+            break
+        try:
+            hist = yf.Ticker(ticker).history(period="5d")
+            if hist is None or hist.empty:
+                continue
+            price = float(hist["Close"].dropna().iloc[-1])
+            if price > 0:
+                curve.append(price)
+        except Exception:
+            continue
+
+    if not curve:
+        raise ValueError("Yahoo Finance returned no WTI futures quotes.")
+    return curve
+
+
 def load_forward_curve(
     horizon: int,
     symbol: str = "WTI",
     frequency: str = "M",
     spot: float | None = None,
     api_key: str | None = None,
+    source: str = "eia",
 ):
     """
-    Build a ForwardCurve of length `horizon` from real EIA futures contracts 1-4,
-    extrapolating the tail with the front log-slope. Falls back to a flat curve at
-    `spot` if the futures fetch fails.
+    Build a ForwardCurve of length `horizon` from real futures contracts,
+    extrapolating the tail with the front log-slope. Falls back to a flat curve
+    at `spot` if the fetch fails.
+
+    source: "eia" (RCLC1-4, needs EIA_API_KEY) or "yahoo" (Yahoo Finance dated
+    WTI contracts, needs the yfinance package).
 
     Returns a hedging_assistant.contracts.ForwardCurve.
     """
@@ -333,11 +401,15 @@ def load_forward_curve(
         hist = load_price_history(symbol=symbol)
         spot = float(hist["price"].iloc[-1])
 
+    source = source.lower()
     try:
-        front = fetch_eia_futures_curve(symbol=symbol, api_key=api_key)
+        if source == "yahoo":
+            front = fetch_yfinance_futures_curve(symbol=symbol)
+        else:
+            front = fetch_eia_futures_curve(symbol=symbol, api_key=api_key)
         return build_curve_from_futures(front, spot=spot, horizon=horizon, frequency=frequency)
     except Exception as exc:  # network / key / no data
-        logger.warning("Futures curve fetch failed (%s); using flat curve at spot.", exc)
+        logger.warning("Futures curve fetch (%s) failed (%s); using flat curve at spot.", source, exc)
         return build_parametric_curve(spot, horizon, 0.0, frequency, source="spot-fallback")
 
 

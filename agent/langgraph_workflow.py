@@ -832,6 +832,21 @@ def node_explore_collect(state: AgentState) -> dict:
     lp_msg = "[node_explore_collect] CVaR-LP skipped."
     try:
         from hedging_assistant.engines.optimizer import optimize_cvar_lp_params
+        from hedging_assistant.engines.hedge_prior import compute_hedge_prior
+
+        # Curve Diagnosis -> Hedge Prior: a closed-form, business-aware hedge
+        # shape (per-period edge/tail-risk/trigger signals), used as the LP's
+        # regularization target so the final schedule stays smooth/explainable.
+        try:
+            hedge_prior = compute_hedge_prior(
+                forecast_obj=forecast_obj,
+                forward_price=forward_price,
+                price_history=price_history,
+                max_hedge=risk.max_hedge,
+            )
+        except Exception as exc:
+            logger.warning("[node_explore_collect] hedge_prior failed (%s); LP unregularized.", exc)
+            hedge_prior = None
 
         cvar_lp_params = optimize_cvar_lp_params(
             forecast_obj=forecast_obj,
@@ -843,6 +858,8 @@ def node_explore_collect(state: AgentState) -> dict:
             opportunity_weight=risk.w_opportunity,
             execution_weight=risk.w_execution,
             max_hedge=risk.max_hedge,
+            hedge_prior=hedge_prior,
+            deviation_weight=0.1 if hedge_prior is not None else 0.0,
         )
 
         lp_results = evaluate_candidates(

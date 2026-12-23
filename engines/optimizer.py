@@ -64,9 +64,12 @@ def optimize_cvar_lp(
     execution_cost_per_barrel: float = 0.05,
     max_hedge: float = 1.0,
     solver: str | None = None,
+    hedge_prior: "np.ndarray | None" = None,
+    deviation_weight: float = 0.0,
+    enforce_savings_constraint: bool = True,
 ) -> np.ndarray:
     """
-    Solve for optimal per-period hedge fractions using a 4-factor LP.
+    Solve for optimal per-period hedge fractions using a 4-factor LP/QP.
 
     Decision variables:
         f : hedge fraction per period, shape (H,)
@@ -79,6 +82,20 @@ def optimize_cvar_lp(
                 + cvar_weight      * CVaR_alpha
                 + opportunity_weight * mean_regret
                 + execution_weight * execution_risk
+                + deviation_weight * ||f - hedge_prior||^2
+
+    hedge_prior (optional): a business-aware per-period target schedule — e.g.
+        engines.hedge_prior.compute_hedge_prior() — that the final schedule is
+        regularized toward, so the LP stays close to an explainable shape
+        instead of producing an erratic month-to-month hedge pattern. With
+        deviation_weight > 0 this becomes a QP (cvxpy handles the SOC/QP
+        reformulation transparently across CLARABEL/ECOS/SCS).
+
+    enforce_savings_constraint (default True): adds the hard constraint
+        E[hedged_cost] <= E[no_hedge_cost]
+    so only schedules that are expected to be at least as cheap as not
+    hedging are ever considered. f=0 always satisfies this with equality, so
+    the feasible region is never empty.
 
     CVaR linearization (Rockafellar-Uryasev):
         CVaR_alpha = z + 1 / ((1 - alpha) * N) * sum(u)
@@ -154,6 +171,16 @@ def optimize_cvar_lp(
     if execution_cost_per_barrel < 0:
         raise ValueError("execution_cost_per_barrel cannot be negative")
 
+    if deviation_weight < 0:
+        raise ValueError("deviation_weight cannot be negative")
+
+    if hedge_prior is not None:
+        hedge_prior = np.asarray(hedge_prior, dtype=float)
+        if hedge_prior.shape != (horizon,):
+            raise ValueError(
+                f"hedge_prior shape {hedge_prior.shape} does not match horizon ({horizon},)"
+            )
+
     if not 0 <= max_hedge <= 1:
         raise ValueError("max_hedge must be between 0 and 1")
 
@@ -201,12 +228,17 @@ def optimize_cvar_lp(
     # Execution risk: total hedged volume × cost per barrel (linear in f)
     execution_risk = float(execution_cost_per_barrel) * (volumes @ f)
 
-    objective = cp.Minimize(
+    objective_terms = (
         cost_weight      * mean_cost
         + cvar_weight      * cvar_cost
         + opportunity_weight * mean_regret
         + execution_weight   * execution_risk
     )
+
+    if hedge_prior is not None and deviation_weight > 0:
+        objective_terms = objective_terms + deviation_weight * cp.sum_squares(f - hedge_prior)
+
+    objective = cp.Minimize(objective_terms)
 
     constraints = [
         f >= 0,
@@ -216,6 +248,12 @@ def optimize_cvar_lp(
         r >= 0,
         r >= total_costs - no_hedge_costs,
     ]
+
+    if enforce_savings_constraint:
+        # Only schedules at least as cheap in expectation as no-hedge are
+        # admissible. f=0 satisfies this with equality, so this can never make
+        # the problem infeasible.
+        constraints.append(mean_cost <= cp.sum(no_hedge_costs) / n_paths)
 
     problem = cp.Problem(objective, constraints)
 
@@ -308,10 +346,14 @@ def optimize_cvar_lp_params(
     execution_cost_per_barrel: float = 0.05,
     max_hedge: float = 1.0,
     solver: str | None = None,
+    hedge_prior: "np.ndarray | None" = None,
+    deviation_weight: float = 0.0,
+    enforce_savings_constraint: bool = True,
 ) -> StrategyParams:
     """
     Convenience wrapper:
-        optimize 4-factor LP fractions
+        optimize 4-factor LP fractions (optionally regularized toward a
+        hedge_prior and/or constrained to never exceed expected no-hedge cost)
         convert them directly into StrategyParams(strategy_type=CVAR_LP)
     """
 
@@ -327,6 +369,9 @@ def optimize_cvar_lp_params(
         execution_cost_per_barrel=execution_cost_per_barrel,
         max_hedge=max_hedge,
         solver=solver,
+        hedge_prior=hedge_prior,
+        deviation_weight=deviation_weight,
+        enforce_savings_constraint=enforce_savings_constraint,
     )
 
     return cvar_lp_params_from_fractions(
