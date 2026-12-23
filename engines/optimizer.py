@@ -82,7 +82,11 @@ def optimize_cvar_lp(
                 + cvar_weight      * CVaR_alpha
                 + opportunity_weight * mean_regret
                 + execution_weight * execution_risk
-                + deviation_weight * ||f - hedge_prior||^2
+                + deviation_weight * W * sum_t notional_t * (f_t - hedge_prior_t)^2
+
+    where notional_t = volume_t * forward_t and W is the sum of the other
+    weights. deviation_weight is therefore unitless: results do not change with
+    volume, price level, or a common rescaling of the risk weights.
 
     hedge_prior (optional): a business-aware per-period target schedule — e.g.
         engines.hedge_prior.compute_hedge_prior() — that the final schedule is
@@ -205,14 +209,15 @@ def optimize_cvar_lp(
 
     vol_fwd = volumes * fwd                  # shape (H,)
     vol_path = volumes[None, :] * paths      # shape (N, H)
+    scale = float(vol_fwd.sum()) or 1.0
 
-    A = vol_fwd[None, :] - vol_path          # shape (N, H)
-    b = vol_path.sum(axis=1)                 # shape (N,)
+    A = (vol_fwd[None, :] - vol_path) / scale   # shape (N, H)
+    b = vol_path.sum(axis=1) / scale            # shape (N,)
 
     total_costs = A @ f + b                  # affine expression, shape (N,)
 
     # No-hedge cost per scenario (constant — no decision variable involved)
-    no_hedge_costs = vol_path.sum(axis=1)    # shape (N,) — pure spot exposure
+    no_hedge_costs = b                       # shape (N,) — pure spot exposure
 
     mean_cost = cp.sum(total_costs) / n_paths
 
@@ -226,7 +231,10 @@ def optimize_cvar_lp(
     mean_regret = cp.sum(r) / n_paths
 
     # Execution risk: total hedged volume × cost per barrel (linear in f)
-    execution_risk = float(execution_cost_per_barrel) * (volumes @ f)
+    execution_risk = float(execution_cost_per_barrel) * ((volumes / scale) @ f)
+
+    # Solve in units of total notional rather than dollars, for conditioning.
+    notional_share = vol_fwd / scale
 
     objective_terms = (
         cost_weight      * mean_cost
@@ -236,7 +244,12 @@ def optimize_cvar_lp(
     )
 
     if hedge_prior is not None and deviation_weight > 0:
-        objective_terms = objective_terms + deviation_weight * cp.sum_squares(f - hedge_prior)
+        total_weight = (
+            cost_weight + cvar_weight + opportunity_weight + execution_weight
+        )
+        objective_terms = objective_terms + deviation_weight * total_weight * cp.sum(
+            cp.multiply(notional_share, cp.square(f - hedge_prior))
+        )
 
     objective = cp.Minimize(objective_terms)
 

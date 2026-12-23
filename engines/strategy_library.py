@@ -92,11 +92,10 @@ def _compute_vol(
     prices: np.ndarray,
 ) -> float:
     """
-    Compute annualized volatility from log returns of supplied price window.
+    Per-step volatility (std of log returns) of the supplied price window.
 
-    Note:
-        Since the window can be monthly/daily depending on context, this is a
-        local realized-vol proxy, not a fully calendar-annualized measure.
+    Independent of window length, so a short realised window is comparable with
+    a long-run reference as long as both use the same sampling frequency.
     """
 
     prices = np.asarray(prices, dtype=float)
@@ -114,7 +113,7 @@ def _compute_vol(
     if len(log_returns) < 2:
         return 0.0
 
-    vol = float(log_returns.std(ddof=1)) * np.sqrt(len(log_returns))
+    vol = float(log_returns.std(ddof=1))
 
     if not np.isfinite(vol):
         return 0.0
@@ -207,9 +206,11 @@ def apply_strategy(
         price_history:
             Historical prices before price_path.
             Used to warm-start moving average and volatility calculations.
+            Must have the same sampling frequency as price_path.
 
         long_run_vol:
-            Long-run volatility reference for VOLATILITY/HYBRID/DP strategies.
+            Long-run per-step volatility (std of log returns at the frequency of
+            price_path) for VOLATILITY/HYBRID/DP strategies.
 
         history_vol:
             Backward-compatible alias from older code.
@@ -448,7 +449,8 @@ def build_dp_table(
 
             ma = float(full_t[max(0, len(full_t) - ma_window):].mean())
 
-            rv_window = full_t[max(0, len(full_t) - ma_window):]
+            # ma_window returns, matching the lookup window in apply_strategy().
+            rv_window = full_t[max(0, len(full_t) - ma_window - 1):]
             realised_vol = max(_compute_vol(rv_window), 1e-8)
 
             pb = _price_bin(paths[n, t], ma)

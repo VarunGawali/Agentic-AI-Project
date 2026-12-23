@@ -56,6 +56,9 @@ from typing_extensions import TypedDict
 
 logger = logging.getLogger(__name__)
 
+# Unitless pull of the CVaR-LP schedule toward the hedge prior (0 = ignore it).
+HEDGE_PRIOR_WEIGHT = 0.2
+
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -72,7 +75,7 @@ from hedging_assistant.contracts import (
     Recommendation,
 )
 
-from hedging_assistant.engines.forecaster import forecast
+from hedging_assistant.engines.forecaster import forecast, prepare_price_series
 from hedging_assistant.engines.strategy_library import (
     build_policy,
     generate_batch_candidates,
@@ -373,7 +376,8 @@ class AgentState(TypedDict, total=False):
 
     # Final output
     recommendation: Recommendation
-    trace_messages: list[str]
+    # Nodes return only their new messages; parallel nodes write in the same step.
+    trace_messages: Annotated[list[str], operator.add]
     llm_rationale: str
 
 
@@ -503,7 +507,7 @@ def node_market_intel(state: AgentState) -> dict:
         logger.info("%s", msg)
         return {
             "market_context": fallback_context,
-            "trace_messages": state.get("trace_messages", []) + [msg],
+            "trace_messages": [msg],
         }
 
     try:
@@ -559,7 +563,7 @@ def node_market_intel(state: AgentState) -> dict:
     logger.info("%s", msg)
     return {
         "market_context": ctx,
-        "trace_messages": state.get("trace_messages", []) + [msg],
+        "trace_messages": [msg],
     }
 
 
@@ -591,7 +595,7 @@ def node_forecast(state: AgentState) -> dict:
     logger.info("%s", msg)
     return {
         "forecast_obj": forecast_obj,
-        "trace_messages": state.get("trace_messages", []) + [msg],
+        "trace_messages": [msg],
     }
 
 
@@ -708,7 +712,7 @@ def node_assess(state: AgentState) -> dict:
     return {
         "strategy_families": family_names,
         "param_hints": param_hints,
-        "trace_messages": state.get("trace_messages", []) + [msg],
+        "trace_messages": [msg],
     }
 
 
@@ -765,15 +769,22 @@ def node_explore_dispatch(state: AgentState) -> list[Send]:
 # Node: evaluate_family  (one instance per family, run in parallel via Send)
 # ---------------------------------------------------------------------------
 
-def _extract_history_arrays(history: "PriceHistory | None") -> "tuple[np.ndarray | None, float | None]":
-    """Extract monthly price array and long-run vol from PriceHistory for path-dependent strategies."""
+def _extract_history_arrays(
+    history: "PriceHistory | None",
+    frequency: str = "M",
+) -> "tuple[np.ndarray | None, float | None]":
+    """
+    Prices resampled to the planning frequency, and their per-step volatility.
+
+    Simulated paths have one price per planning period, so the history joined to
+    them must use the same step or moving averages and volatilities are mixed.
+    """
     if history is None:
         return None, None
-    prices = np.asarray(history.prices, dtype=float)
-    if len(prices) < 2:
+    prices = prepare_price_series(history, frequency=frequency).to_numpy(dtype=float)
+    if len(prices) < 3:
         return None, None
-    long_run_vol = float(np.std(np.diff(np.log(prices[prices > 0])))) if len(prices) > 1 else None
-    return prices, long_run_vol
+    return prices, float(np.std(np.diff(np.log(prices)), ddof=1))
 
 
 def node_evaluate_family(state: AgentState) -> dict:
@@ -792,7 +803,9 @@ def node_evaluate_family(state: AgentState) -> dict:
         logger.info("[evaluate_family/%s] No candidates — skipped.", family_name)
         return {"family_results": []}
 
-    price_history, long_run_vol = _extract_history_arrays(state.get("history"))
+    price_history, long_run_vol = _extract_history_arrays(
+        state.get("history"), state.get("frequency", "M")
+    )
 
     results = evaluate_candidates(
         forecast_obj=forecast_obj,
@@ -826,7 +839,9 @@ def node_explore_collect(state: AgentState) -> dict:
 
     all_results: list[dict] = list(state.get("family_results", []))
 
-    price_history, long_run_vol = _extract_history_arrays(state.get("history"))
+    price_history, long_run_vol = _extract_history_arrays(
+        state.get("history"), state.get("frequency", "M")
+    )
 
     # --- CVaR-LP optimized candidate ---
     lp_msg = "[node_explore_collect] CVaR-LP skipped."
@@ -841,7 +856,8 @@ def node_explore_collect(state: AgentState) -> dict:
             hedge_prior = compute_hedge_prior(
                 forecast_obj=forecast_obj,
                 forward_price=forward_price,
-                price_history=price_history,
+                # Daily prices: the trigger compares spot with a 21-day average.
+                price_history=state["history"].prices,
                 max_hedge=risk.max_hedge,
             )
         except Exception as exc:
@@ -859,7 +875,7 @@ def node_explore_collect(state: AgentState) -> dict:
             execution_weight=risk.w_execution,
             max_hedge=risk.max_hedge,
             hedge_prior=hedge_prior,
-            deviation_weight=0.1 if hedge_prior is not None else 0.0,
+            deviation_weight=HEDGE_PRIOR_WEIGHT,
         )
 
         lp_results = evaluate_candidates(
@@ -973,7 +989,7 @@ def node_explore_collect(state: AgentState) -> dict:
         "results": all_results,
         "records": records,
         "no_hedge_cost": no_hedge_cost,
-        "trace_messages": state.get("trace_messages", []) + [lp_msg, dp_msg, msg],
+        "trace_messages": [lp_msg, dp_msg, msg],
     }
 
 
@@ -1108,7 +1124,7 @@ def node_arbitrate(state: AgentState) -> dict:
         "best": best,
         "records": records,
         "adjusted_risk": adjusted_risk,
-        "trace_messages": state.get("trace_messages", []) + [msg],
+        "trace_messages": [msg],
     }
 
 
@@ -1130,7 +1146,14 @@ def node_explain(state: AgentState) -> dict:
     best_cost = best["cost"]
     best_score = best["score"]
 
-    policy = build_policy(params=best_params, forecast_obj=forecast_obj)
+    price_history, _ = _extract_history_arrays(
+        state.get("history"), state.get("frequency", "M")
+    )
+    policy = build_policy(
+        params=best_params,
+        forecast_obj=forecast_obj,
+        price_history=price_history,
+    )
 
     savings_vs_no_hedge = no_hedge_cost.mean - best_cost.mean
     pct_savings = (
@@ -1212,7 +1235,7 @@ def node_explain(state: AgentState) -> dict:
     return {
         "recommendation": recommendation,
         "llm_rationale": rationale,
-        "trace_messages": state.get("trace_messages", []) + [msg],
+        "trace_messages": [msg],
     }
 
 

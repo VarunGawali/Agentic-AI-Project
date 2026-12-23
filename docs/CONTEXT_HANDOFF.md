@@ -69,14 +69,14 @@ Bellman/grid dynamic-programming solve — it's a **closed-form Curve Diagnosis
 
 2. **`engines/optimizer.py`** — `optimize_cvar_lp()` / `optimize_cvar_lp_params()`
    gained:
-   - `hedge_prior` + `deviation_weight` → adds `deviation_weight * ||f-prior||^2`
+   - `hedge_prior` + `deviation_weight` → adds `deviation_weight * W * sum(notional_t * (f_t - prior_t)^2)`
      to the objective (QP; cvxpy handles the reformulation transparently).
    - `enforce_savings_constraint=True` (default) → hard constraint
      `E[hedged_cost] <= E[no_hedge_cost]`. **Provably never infeasible** since
      `f=0` satisfies it with equality.
 
 3. **`agent/langgraph_workflow.py::node_explore_collect`** — computes the hedge
-   prior before the LP solve, passes it with `deviation_weight=0.1`; degrades
+   prior before the LP solve, passes it with `HEDGE_PRIOR_WEIGHT = 0.2`; degrades
    gracefully (unregularized LP) on failure.
 
 4. **`engines/ml_vol_forecaster.py`** — reintroduced a **subtle, bounded**

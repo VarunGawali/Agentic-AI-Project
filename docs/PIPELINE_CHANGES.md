@@ -228,7 +228,7 @@ erratic month-to-month swings — the goal stated in the notes.
 **`engines/optimizer.py` — `optimize_cvar_lp()` / `optimize_cvar_lp_params()`
 gained three parameters:**
 - `hedge_prior` (optional array) + `deviation_weight` — adds
-  `deviation_weight * ||f - hedge_prior||^2` to the objective, so the final LP
+  `deviation_weight * W * sum(notional_t * (f_t - prior_t)^2)` to the objective, so the final LP
   schedule is regularized toward the business-explainable prior shape instead of
   being a purely scenario-driven (and potentially erratic) schedule. Turns the
   problem into a QP; cvxpy transparently reformulates this for CLARABEL/ECOS/SCS.
@@ -240,7 +240,7 @@ gained three parameters:**
   be empty — no infeasibility fallback is needed.
 
 Wired into `agent/langgraph_workflow.py::node_explore_collect`: `compute_hedge_prior()`
-runs before the LP solve and is passed through with `deviation_weight=0.1`; a
+runs before the LP solve and is passed through with `HEDGE_PRIOR_WEIGHT = 0.2`; a
 failure degrades gracefully to an unregularized LP (`hedge_prior=None`).
 
 **Subtle drift reintroduced into the forecaster** (`engines/ml_vol_forecaster.py`
@@ -275,3 +275,28 @@ constrained/prior-regularized LP beat both naive baselines on real realized
 cost, not just on paper. Re-validating this exact number against the current
 code is a good next step (the original run's exact weights/window aren't
 preserved in the notes).
+
+---
+
+## 11. Scaling fixes to the hedge prior and volatility inputs
+
+- **Hedge prior.** The penalty was unitless (weight 0.1) but added to costs in the
+  tens of millions of dollars, so the prior had no effect. It is now weighted by each
+  period's notional and by the sum of the risk weights, so the result does not depend
+  on volume, price level or a common rescaling of the weights. Default weight: 0.2.
+- **Volatility.** `_compute_vol()` multiplied by `sqrt(window length)`, so short and long
+  windows were not comparable; it now returns per-step volatility. Price history is
+  resampled to the planning frequency before being joined to simulated paths, and the
+  displayed schedule and execution cost use the same history as the simulation.
+- **Workflow crash.** `forecast` and `market_intel` run in parallel and both wrote
+  `trace_messages`, which LangGraph rejects, so `run_agent()` always failed. The field
+  now has a reducer and nodes return only their new messages.
+
+Known issues, not fixed here:
+- The final pick is the lowest blended score across all candidates, so the CVaR-LP is
+  not necessarily the recommendation (`dp_optimal` won in synthetic end-to-end runs).
+- The savings constraint forces a 0% hedge whenever the curve is above the forecast mean.
+- Forecast paths have zero median drift, not zero mean drift: volatility alone lifts the
+  mean above spot, which the LP reads as an expected saving from hedging.
+
+Regression tests: `tests/test_prior_and_vol_scaling.py`.

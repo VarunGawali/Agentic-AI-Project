@@ -87,6 +87,8 @@ def estimate_hedge_fractions_for_execution(
     params: StrategyParams,
     horizon: int,
     forecast_obj: PriceForecast | None = None,
+    price_history: np.ndarray | None = None,
+    long_run_vol: float | None = None,
 ) -> np.ndarray:
     """
     Estimate representative hedge schedule for execution-risk calculation.
@@ -145,6 +147,8 @@ def estimate_hedge_fractions_for_execution(
         return apply_strategy(
             params=params,
             price_path=median_path,
+            price_history=price_history,
+            long_run_vol=long_run_vol,
         )
 
     # Fallback if no forecast object is available.
@@ -160,6 +164,8 @@ def compute_execution_risk(
     exposure: ExposureBook | None = None,
     forecast_obj: PriceForecast | None = None,
     execution_cost_per_barrel: float = 0.05,
+    price_history: np.ndarray | None = None,
+    long_run_vol: float | None = None,
 ) -> float:
     """
     Compute execution risk as a simple transaction/operational burden proxy.
@@ -205,6 +211,8 @@ def compute_execution_risk(
         params=params,
         horizon=horizon,
         forecast_obj=forecast_obj,
+        price_history=price_history,
+        long_run_vol=long_run_vol,
     )
 
     if len(fractions) != horizon:
@@ -233,6 +241,8 @@ def score_policy(
     exposure: ExposureBook | None = None,
     forecast_obj: PriceForecast | None = None,
     execution_cost_per_barrel: float = 0.05,
+    price_history: np.ndarray | None = None,
+    long_run_vol: float | None = None,
 ) -> FactorScore:
     """
     Score one hedge policy using the four-factor objective.
@@ -267,6 +277,8 @@ def score_policy(
         exposure=exposure,
         forecast_obj=forecast_obj,
         execution_cost_per_barrel=execution_cost_per_barrel,
+        price_history=price_history,
+        long_run_vol=long_run_vol,
     )
 
     blended = (
@@ -476,6 +488,8 @@ def evaluate_candidates(
             exposure=exposure,
             forecast_obj=forecast_obj,
             execution_cost_per_barrel=execution_cost_per_barrel,
+            price_history=price_history,
+            long_run_vol=long_run_vol,
         )
 
         return {
