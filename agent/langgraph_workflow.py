@@ -16,15 +16,16 @@ Graph topology (Phase 4):
         /    |    |    \\
     [eval] [eval] [eval] [eval] ← parallel family evaluation (LangGraph Send API)
         \\    |    |    /
-      [node_explore_collect]    ← merges results, adds CVaR-LP, builds records
+      [node_explore_collect]    ← merges benchmarks, solves the CVaR-LP, builds records
                  ↓
-           [node_arbitrate]     ← LLM adjusts weights for current regime, re-scores, picks winner
+           [node_decide]        ← the CVaR-LP schedule is the recommendation
                  ↓
            [node_explain]       ← LLM writes executive rationale
                  ↓
                END
 
-LLM nodes: market_intel, assess, arbitrate, explain
+LLM nodes: market_intel, assess, explain. They provide context, benchmark choice
+and wording; no LLM output changes the recommended hedge.
     - Use Azure OpenAI when AZURE_OPENAI_API_KEY + AZURE_OPENAI_ENDPOINT are set.
     - Graceful deterministic fallback when env vars absent.
 
@@ -41,7 +42,6 @@ Environment variables (all optional):
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import logging
 import operator
@@ -82,6 +82,9 @@ from hedging_assistant.engines.strategy_library import (
     build_dp_table,
 )
 from hedging_assistant.engines.cost_simulator import simulate_cost
+from hedging_assistant.engines.hedge_prior import compute_hedge_prior
+from hedging_assistant.engines.optimizer import optimize_cvar_lp_params
+from hedging_assistant.engines.utils import resolve_forward_curve
 from hedging_assistant.engines.scorer import evaluate_candidates, blend_scores
 
 
@@ -96,16 +99,14 @@ You do not perform numerical forecasting, optimization, Monte Carlo simulation, 
 
 Your role is limited to:
 1. Calling analytical tools to gather market intelligence.
-2. Assessing market context and suggesting which strategy families to evaluate and with what parameter ranges.
-3. Reasoning over already-computed candidate strategy scores and adjusting risk weights for the current regime.
-4. Writing concise, business-friendly explanations for procurement executives.
+2. Assessing market context and suggesting which benchmark strategy families to evaluate and with what parameter ranges.
+3. Writing concise, business-friendly explanations for procurement executives.
 
 Important rules:
 - Never invent prices, costs, hedge ratios, CVaR values, or candidate results.
 - Use only the numbers provided in the prompt or returned by tool calls.
-- If asked to choose a strategy, choose only from the provided candidate indices.
+- Never recommend a hedge that differs from the optimizer's schedule.
 - For JSON requests, respond with valid JSON only — no markdown fences.
-- For arbitration requests, respond exactly in the requested format.
 - For executive explanations, use plain English, no markdown, no bullets.
 """
 
@@ -351,7 +352,7 @@ class AgentState(TypedDict, total=False):
     use_regime: bool
     model: str
 
-    # Market intelligence (produced by node_market_intel, consumed by assess + arbitrate)
+    # Market intelligence (produced by node_market_intel, consumed by assess + explain)
     market_context: dict
 
     # Strategy candidates and filtering
@@ -370,9 +371,8 @@ class AgentState(TypedDict, total=False):
     records: list[CandidateRecord]
     no_hedge_cost: Any
 
-    # Arbitration
+    # Decision
     best: dict
-    adjusted_risk: RiskAppetite        # regime-adjusted weights from node_arbitrate
 
     # Final output
     recommendation: Recommendation
@@ -416,7 +416,6 @@ def _initial_state(
         "records": [],
         "no_hedge_cost": None,
         "best": {},
-        "adjusted_risk": risk,
         "recommendation": None,
         "trace_messages": [],
         "llm_rationale": "",
@@ -471,8 +470,7 @@ def node_market_intel(state: AgentState) -> dict:
     The LLM decides which analytical tools to call (price momentum,
     volatility regime, price percentile, sentiment) rather than following
     a hardcoded sequence. Results are stored in market_context and used
-    by node_assess (strategy pruning + param narrowing) and node_arbitrate
-    (regime-aware weight adjustment).
+    by node_assess (benchmark pruning + param narrowing) and node_explain.
 
     Deterministic fallback: computes context from price history directly.
     """
@@ -523,9 +521,7 @@ def node_market_intel(state: AgentState) -> dict:
             "  key_risks         (array of up to 3 short strings)\n"
             "  recommended_strategy_families (array from: staggered, trigger, volatility, hybrid)\n"
             "  trigger_thresholds (array of 2-3 floats between 0.90 and 1.20)\n"
-            "  vol_scale_ks      (array of 2-3 floats between 0.0 and 3.0)\n"
-            "  w_cvar_boost      (float, 0.0-0.5: extra CVaR weight for this regime; keep small)\n"
-            "  w_opportunity_boost (float, 0.0-1.0: extra opportunity weight)\n\n"
+            "  vol_scale_ks      (array of 2-3 floats between 0.0 and 3.0)\n\n"
             "Respond with ONLY valid JSON after calling the tools."
         )
 
@@ -829,7 +825,7 @@ def node_evaluate_family(state: AgentState) -> dict:
 
 def node_explore_collect(state: AgentState) -> dict:
     """
-    Collect all family_results from the fan-out, add CVaR-LP candidate,
+    Collect benchmark results from the fan-out, solve the CVaR-LP,
     compute no-hedge baseline, and build CandidateRecord list.
     """
     forecast_obj = state["forecast_obj"]
@@ -843,42 +839,36 @@ def node_explore_collect(state: AgentState) -> dict:
         state.get("history"), state.get("frequency", "M")
     )
 
-    # --- CVaR-LP optimized candidate ---
-    lp_msg = "[node_explore_collect] CVaR-LP skipped."
+    # --- CVaR-LP schedule: this is the recommendation (see node_decide) ---
+    # A solver failure propagates: substituting a benchmark would silently
+    # change what is being recommended.
     try:
-        from hedging_assistant.engines.optimizer import optimize_cvar_lp_params
-        from hedging_assistant.engines.hedge_prior import compute_hedge_prior
-
-        # Curve Diagnosis -> Hedge Prior: a closed-form, business-aware hedge
-        # shape (per-period edge/tail-risk/trigger signals), used as the LP's
-        # regularization target so the final schedule stays smooth/explainable.
-        try:
-            hedge_prior = compute_hedge_prior(
-                forecast_obj=forecast_obj,
-                forward_price=forward_price,
-                # Daily prices: the trigger compares spot with a 21-day average.
-                price_history=state["history"].prices,
-                max_hedge=risk.max_hedge,
-            )
-        except Exception as exc:
-            logger.warning("[node_explore_collect] hedge_prior failed (%s); LP unregularized.", exc)
-            hedge_prior = None
-
-        cvar_lp_params = optimize_cvar_lp_params(
+        hedge_prior = compute_hedge_prior(
             forecast_obj=forecast_obj,
-            exposure=exposure,
             forward_price=forward_price,
-            cvar_alpha=risk.cvar_alpha,
-            cost_weight=risk.w_cost,
-            cvar_weight=risk.w_cvar,
-            opportunity_weight=risk.w_opportunity,
-            execution_weight=risk.w_execution,
+            # Daily prices: the trigger compares spot with a 21-day average.
+            price_history=state["history"].prices,
             max_hedge=risk.max_hedge,
-            hedge_prior=hedge_prior,
-            deviation_weight=HEDGE_PRIOR_WEIGHT,
         )
+    except Exception as exc:
+        logger.warning("[node_explore_collect] hedge_prior failed (%s); LP unregularized.", exc)
+        hedge_prior = None
 
-        lp_results = evaluate_candidates(
+    cvar_lp_params = optimize_cvar_lp_params(
+        forecast_obj=forecast_obj,
+        exposure=exposure,
+        forward_price=forward_price,
+        cvar_alpha=risk.cvar_alpha,
+        cost_weight=risk.w_cost,
+        cvar_weight=risk.w_cvar,
+        opportunity_weight=risk.w_opportunity,
+        execution_weight=risk.w_execution,
+        max_hedge=risk.max_hedge,
+        hedge_prior=hedge_prior,
+        deviation_weight=HEDGE_PRIOR_WEIGHT,
+    )
+    all_results.extend(
+        evaluate_candidates(
             forecast_obj=forecast_obj,
             exposure=exposure,
             risk=risk,
@@ -886,15 +876,12 @@ def node_explore_collect(state: AgentState) -> dict:
             candidates=[cvar_lp_params],
             mode="accurate",
             compute_ci=False,
-            price_history=price_history,
-            long_run_vol=long_run_vol,
         )
-        all_results.extend(lp_results)
-        lp_msg = "[node_explore_collect] CVaR-LP candidate added."
-
-    except Exception as exc:
-        lp_msg = f"[node_explore_collect] CVaR-LP skipped: {exc}"
-
+    )
+    lp_msg = (
+        "[node_explore_collect] CVaR-LP schedule: "
+        + ", ".join(f"{f:.0%}" for f in cvar_lp_params.fixed_fractions)
+    )
     logger.info("%s", lp_msg)
 
     # --- DP-optimal candidate (Bellman backward induction over price/vol state) ---
@@ -965,6 +952,8 @@ def node_explore_collect(state: AgentState) -> dict:
 
     # --- Pool-level normalize + blend, then sort (magnitude-invariant ranking) ---
     all_results = blend_scores(all_results, risk)
+    # List the recommendation first; benchmarks follow in score order.
+    all_results.sort(key=lambda item: item["params"] is not cvar_lp_params)
 
     records = []
     for item in all_results:
@@ -994,138 +983,24 @@ def node_explore_collect(state: AgentState) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Node: arbitrate
+# Node: decide
 # ---------------------------------------------------------------------------
 
-def node_arbitrate(state: AgentState) -> dict:
-    """
-    Pick the best candidate.
-
-    If LLM is available:
-        1. Use market_context to propose regime-adjusted risk weights.
-        2. Re-score candidates with adjusted weights.
-        3. LLM picks the winner from the re-scored list with a reason.
-
-    Deterministic fallback: min(blended_score) from original weights.
-    """
-    results: list[dict] = state["results"]
+def node_decide(state: AgentState) -> dict:
+    """Recommend the CVaR-LP schedule; every other strategy is a benchmark."""
     records: list[CandidateRecord] = state["records"]
-    risk: RiskAppetite = state["risk"]
-    market_ctx: dict = state.get("market_context", {})
-
-    if not results:
-        raise ValueError("No candidate results available for arbitration.")
-
-    llm = _get_llm()
-    best = None
-    adjusted_risk = risk
-
-    if llm:
-        try:
-            # Step 1 — derive regime-adjusted weights from market_context
-            w_cvar_boost = float(market_ctx.get("w_cvar_boost", 0.0))
-            w_opp_boost = float(market_ctx.get("w_opportunity_boost", 0.0))
-
-            # Cap boosts so LLM cannot override more than 50% of user weights
-            w_cvar_boost = min(w_cvar_boost, risk.w_cvar * 0.5)
-            w_opp_boost = min(w_opp_boost, risk.w_opportunity * 0.5)
-
-            if w_cvar_boost != 0.0 or w_opp_boost != 0.0:
-                adjusted_risk = dataclasses.replace(
-                    risk,
-                    w_cvar=max(0.0, risk.w_cvar + w_cvar_boost),
-                    w_opportunity=max(0.0, risk.w_opportunity + w_opp_boost),
-                )
-
-                # Re-blend with adjusted weights on copied score objects so the
-                # original (collected) ranking is not mutated. Raw factors are
-                # weight-independent; only the normalization weights change.
-                rescored = [
-                    {**item, "score": dataclasses.replace(item["score"])}
-                    for item in results
-                ]
-                rescored = blend_scores(rescored, adjusted_risk)
-                scoring_note = (
-                    f"weights adjusted: w_cvar={adjusted_risk.w_cvar:.2f} "
-                    f"(+{w_cvar_boost:.2f}), w_opp={adjusted_risk.w_opportunity:.2f} "
-                    f"(+{w_opp_boost:.2f})"
-                )
-            else:
-                rescored = results
-                scoring_note = "weights unchanged"
-
-            # Step 2 — LLM picks winner from re-scored table.
-            # Raw factors shown in $M for context; blendIdx is the unitless
-            # normalized multi-criteria score actually used for ranking (lower=better).
-            rows = ["idx | strategy | hedge% | mean$M | CVaR$M | opp$M | exec$M | blendIdx"]
-            for idx, item in enumerate(rescored):
-                p = item["params"]
-                s = item["score"]
-                rows.append(
-                    f"{idx:3d} | {p.strategy_type.value:10s} | "
-                    f"{_selected_hedge_fraction(p):6.0%} | "
-                    f"{s.cost/1e6:7.2f} | {s.cvar/1e6:7.2f} | "
-                    f"{s.opportunity_cost/1e6:7.2f} | {s.execution_risk/1e6:7.2f} | "
-                    f"{s.blended:8.3f}"
-                )
-
-            prompt = (
-                "You are a crude oil procurement risk advisor.\n\n"
-                f"Market context: trend={market_ctx.get('price_trend','unknown')}, "
-                f"vol_regime={market_ctx.get('vol_regime','unknown')}, "
-                f"key_risks={market_ctx.get('key_risks', [])}.\n"
-                f"Risk weight adjustment: {scoring_note}.\n\n"
-                f"Candidates (re-scored for current regime):\n{chr(10).join(rows)}\n\n"
-                f"Client base weights: CVaR={risk.w_cvar:.2f}, "
-                f"max hedge={risk.max_hedge:.0%}\n\n"
-                "The candidate at index 0 has the lowest blended score after regime adjustment.\n"
-                "Select index 0 UNLESS there is a strong, specific regime reason to deviate "
-                "(e.g. extreme volatility spike favours a trigger strategy already ranked close to top).\n"
-                "If you deviate, explain exactly why in REASON.\n"
-                "Respond exactly:\n"
-                "REASON: <one sentence incorporating market context>\n"
-                "INDEX: <integer>"
-            )
-
-            content = _llm_invoke(llm, prompt, max_tokens=256)
-            idx_line = next((l for l in content.splitlines() if l.startswith("INDEX:")), None)
-            reason_line = next((l for l in content.splitlines() if l.startswith("REASON:")), None)
-
-            if idx_line:
-                idx = max(0, min(int(idx_line.replace("INDEX:", "").strip()), len(rescored) - 1))
-                best = rescored[idx]
-                reason = reason_line.replace("REASON:", "").strip() if reason_line else ""
-                msg = (
-                    f"[node_arbitrate/LLM] idx={idx}, "
-                    f"{_strategy_display(best['params'])}. "
-                    f"{scoring_note}. {reason}"
-                )
-
-        except Exception as exc:
-            logger.warning("node_arbitrate: LLM failed (%s); deterministic fallback.", exc)
-            best = None
-
-    if best is None:
-        best = results[0]
-        msg = (
-            f"[node_arbitrate/det] {_strategy_display(best['params'])}, "
-            f"blendIdx={best['score'].blended:.3f}."
-        )
-
-    best_params = best["params"]
+    best = next(
+        item for item in state["results"]
+        if item["params"].strategy_type == StrategyType.CVAR_LP
+    )
     for record in records:
-        if record.params == best_params:
+        if record.params is best["params"]:
             record.accepted = True
-            record.note = record.note + " | Accepted as best candidate."
-            break
+            record.note += " | Recommended (optimizer)."
 
+    msg = f"[node_decide] {_strategy_display(best['params'])}."
     logger.info("%s", msg)
-    return {
-        "best": best,
-        "records": records,
-        "adjusted_risk": adjusted_risk,
-        "trace_messages": [msg],
-    }
+    return {"best": best, "records": records, "trace_messages": [msg]}
 
 
 # ---------------------------------------------------------------------------
@@ -1155,11 +1030,26 @@ def node_explain(state: AgentState) -> dict:
         price_history=price_history,
     )
 
+    forward_curve = resolve_forward_curve(forward_price, exposure.horizon)
     savings_vs_no_hedge = no_hedge_cost.mean - best_cost.mean
     pct_savings = (
         savings_vs_no_hedge / no_hedge_cost.mean * 100.0
         if no_hedge_cost.mean != 0 else 0.0
     )
+
+    # The savings figure is a model estimate, not a validated result.
+    if float(np.max(policy.hedge_fractions)) < 0.005:
+        outcome = (
+            "No hedge is recommended: hedging may not raise expected cost, and on this "
+            "forward curve the optimizer found none worth making. Price risk stays open."
+        )
+    else:
+        cvar_cut = no_hedge_cost.cvar - best_cost.cvar
+        outcome = (
+            f"Modelled against no hedge: expected cost lower by "
+            f"${savings_vs_no_hedge:,.0f} ({pct_savings:.1f}%), "
+            f"CVaR lower by ${cvar_cut:,.0f}."
+        )
 
     llm = _get_llm()
     rationale = ""
@@ -1176,8 +1066,8 @@ def node_explain(state: AgentState) -> dict:
                 f"Representative hedge: {_selected_hedge_fraction(best_params):.0%}\n"
                 f"Expected cost: ${best_cost.mean/1e6:.2f}M\n"
                 f"CVaR{int(risk.cvar_alpha*100)}: ${best_cost.cvar/1e6:.2f}M\n"
-                f"Savings vs no hedge: ${savings_vs_no_hedge/1e6:.2f}M ({pct_savings:.1f}%)\n"
-                f"Forward price: ${float(forward_price):.2f}/bbl\n"
+                f"Outcome: {outcome}\n"
+                f"Forward prices ($/bbl): {forward_curve.round(2).tolist()}\n"
                 f"Schedule: {[round(float(f),2) for f in policy.hedge_fractions]}\n\n"
                 "End with a clear action statement."
             )
@@ -1192,7 +1082,7 @@ def node_explain(state: AgentState) -> dict:
             f"Recommend {_strategy_display(best_params)}. "
             f"Expected procurement cost ${best_cost.mean:,.0f}, "
             f"CVaR{int(risk.cvar_alpha*100)} ${best_cost.cvar:,.0f}. "
-            f"Saves ${savings_vs_no_hedge:,.0f} ({pct_savings:.1f}%) vs no hedge."
+            f"{outcome}"
         )
         msg = "[node_explain/det] Template rationale."
 
@@ -1257,7 +1147,7 @@ def _build_graph() -> Any:
     builder.add_node("assess", node_assess)
     builder.add_node("evaluate_family", node_evaluate_family)
     builder.add_node("explore_collect", node_explore_collect)
-    builder.add_node("arbitrate", node_arbitrate)
+    builder.add_node("decide", node_decide)
     builder.add_node("explain", node_explain)
 
     # Parallel entry
@@ -1274,8 +1164,8 @@ def _build_graph() -> Any:
     # Fan-in: each evaluate_family → collect
     builder.add_edge("evaluate_family", "explore_collect")
 
-    builder.add_edge("explore_collect", "arbitrate")
-    builder.add_edge("arbitrate", "explain")
+    builder.add_edge("explore_collect", "decide")
+    builder.add_edge("decide", "explain")
     builder.add_edge("explain", END)
 
     return builder.compile()

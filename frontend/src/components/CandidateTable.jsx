@@ -1,14 +1,23 @@
+const LABELS = {
+  staggered: 'Staggered',
+  trigger: 'Trigger',
+  volatility: 'Volatility',
+  hybrid: 'Hybrid',
+  cvar_lp: 'CVaR-LP (optimizer)',
+  dp_optimal: 'DP-Optimal',
+}
+
 export default function CandidateTable({ candidates }) {
   if (!candidates?.length) return null
 
-  const noHedge = candidates.find(c => c.hedge_pct === 0)
-  const winner = candidates.find(c => c.accepted)
+  const noHedge = candidates.find(c => c.strategy_type === 'staggered' && c.hedge_pct === 0)
 
   return (
     <div style={{ overflowX: 'auto' }}>
       <table className="candidates-table">
         <thead>
           <tr>
+            <th>Strategy</th>
             <th>Hedge %</th>
             <th>E[Cost] ($M)</th>
             <th>CVaR 95 ($M)</th>
@@ -22,6 +31,7 @@ export default function CandidateTable({ candidates }) {
             const delta = noHedge ? (c.expected_cost - noHedge.expected_cost) : null
             return (
               <tr key={i} className={c.accepted ? 'winner' : ''}>
+                <td>{LABELS[c.strategy_type] ?? c.strategy_type}{c.look_ahead && ' †'}</td>
                 <td>{c.hedge_pct}%</td>
                 <td>{c.expected_cost.toFixed(2)}</td>
                 <td>{c.cvar.toFixed(2)}</td>
@@ -40,6 +50,12 @@ export default function CandidateTable({ candidates }) {
           })}
         </tbody>
       </table>
+      {candidates.some(c => c.look_ahead) && (
+        <p style={{ fontSize: 11, color: '#888', margin: '8px 0 0' }}>
+          † Optimistic: these benchmarks see each period's spot price before hedging at
+          today's forward price, so their costs are not comparable with the optimizer's.
+        </p>
+      )}
     </div>
   )
 }

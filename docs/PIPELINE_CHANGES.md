@@ -242,8 +242,7 @@ preserved in the notes).
   now has a reducer and nodes return only their new messages.
 
 Known issues, not fixed here:
-- The final pick is the lowest blended score across all candidates, so the CVaR-LP is
-  not necessarily the recommendation (`dp_optimal` won in synthetic end-to-end runs).
+- The final pick was the lowest blended score, not the CVaR-LP. Fixed in section 13.
 - The savings constraint forces a 0% hedge whenever the curve is above the forecast mean.
 - Forecast paths have zero median drift, not zero mean drift: volatility alone lifts the
   mean above spot, which the LP reads as an expected saving from hedging.
@@ -277,3 +276,40 @@ the reduction in CRPS relative to naive: a random walk with trailing 250-day vol
 - Old model names (`xgb-garch-t`, `xgb-vol-t`, `ensemble-t`) now select the default.
 
 `tests/test_forecasters.py` fails if the default model stops beating naive.
+
+---
+
+## 13. The CVaR-LP is the decision
+
+- `node_decide` replaces `node_arbitrate`: the CVaR-LP schedule is always the
+  recommendation. Trigger, volatility, hybrid, staggered and DP are benchmarks only.
+- No LLM output changes the hedge. The LLM gathers market context, narrows the
+  benchmarks and writes the explanation. Its weight boosts, which only affected
+  ranking, are removed.
+- If the solver fails, the request fails. No benchmark is substituted.
+- The explanation prompt called `float()` on the forward curve, so with an LLM configured
+  it always fell back to the template. Fixed.
+
+Schedules on real WTI spot history (ends January 2019), parametric curves, default
+weights, 6 months:
+
+| Annual carry | Hedge, month 1 to 6 | Modelled cost, LP / no hedge ($M) | Modelled CVaR, LP / no hedge ($M) |
+|---|---|---|---|
+| -10% | 67% to 100% | 27.37 / 28.77 | 28.15 / 40.62 |
+| 0% | 60% to 98% | 28.22 / 28.77 | 29.74 / 40.62 |
+| +6% | 55% to 90% | 28.66 / 28.77 | 30.93 / 40.62 |
+| +10% | 0% | 28.77 / 28.77 | 40.62 / 40.62 |
+
+These are model outputs on invented curves, not evidence of savings.
+
+Known issues:
+- **Benchmark look-ahead.** For trigger, volatility, hybrid and DP, the simulator reads
+  month t's spot price and then hedges month t at today's forward price. On a curve set
+  equal to the forecast mean, where a hedge fixed in advance saves nothing, DP "saved"
+  5.7% and trigger 5.3%. The dashboard marks these rows as optimistic. Earlier results
+  in which they beat the LP are not valid.
+- **Cliff.** The savings constraint takes the hedge from 55-90% to 0% between +6% and
+  +10% carry, leaving all tail risk open.
+- The flat-curve saving comes from the forecast mean sitting above spot (section 11).
+
+Tests: `tests/test_decision.py`.
