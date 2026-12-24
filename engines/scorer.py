@@ -40,6 +40,7 @@ from hedging_assistant.contracts import (
 )
 
 from hedging_assistant.engines.cost_simulator import simulate_cost
+from hedging_assistant.engines.utils import resolve_forward_curve
 from hedging_assistant.engines.strategy_library import (
     apply_strategy,
     generate_staggered_candidates,
@@ -256,12 +257,8 @@ def score_policy(
 
     Lower blended score is better.
 
-    NOTE: the `blended` set here is a provisional raw-dollar weighted sum used
-    only as a fallback ordering for callers that do not normalize. The
-    authoritative, magnitude-invariant ranking is produced by `blend_scores()`,
-    which min-max normalizes each factor across the candidate pool. Whenever a
-    full pool is available (the agent workflow, the API) call `blend_scores()`
-    so no single factor dominates purely because of its dollar scale.
+    `blended` is in dollars and matches the first four terms of the CVaR-LP
+    objective. `score_like_optimizer()` adds the hedge-prior term.
     """
 
     cost_factor = float(cost.mean)
@@ -298,73 +295,68 @@ def score_policy(
 
 
 # ---------------------------------------------------------------------------
-# Pool-level normalization + blend
+# Scoring on the optimizer's terms
 # ---------------------------------------------------------------------------
 
-def blend_scores(
+def score_like_optimizer(
     results: list[dict],
     risk: RiskAppetite,
-    eps: float = 1e-9,
+    exposure: ExposureBook,
+    forecast_obj: PriceForecast,
+    forward_price,
+    no_hedge_cost: CostDistribution,
+    hedge_prior: np.ndarray | None = None,
+    deviation_weight: float = 0.0,
+    price_history: np.ndarray | None = None,
+    long_run_vol: float | None = None,
 ) -> list[dict]:
     """
-    Normalize the four factors across the candidate pool, then blend.
+    Score every candidate with the CVaR-LP's own objective, in dollars.
 
-    Each raw factor (cost, cvar, opportunity_cost, execution_risk) is min-max
-    scaled to [0, 1] over the whole candidate set, so no factor dominates the
-    blended score purely because of dollar magnitude. The blended score becomes
-    a unitless multi-criteria index in [0, sum(weights)] — lower is better:
+        blended = w_cost*cost + w_cvar*cvar + w_opportunity*opp + w_execution*exec
+                + deviation_weight * sum(weights)
+                  * sum_t notional_t * (f_t - hedge_prior_t)^2
 
-        blended = w_cost*cost_n + w_cvar*cvar_n
-                + w_opportunity*opp_n + w_execution*exec_n
-
-    A factor that is constant across all candidates (zero spread) contributes 0,
-    so it cannot tip the decision either way.
-
-    Mutates each item["score"] in place (fills the *_norm fields and `blended`)
-    and returns the pool sorted ascending by blended.
+    Candidates whose expected cost breaks risk.max_premium are not options the
+    optimizer could pick, so they are flagged and listed last. Updates each
+    item["score"] in place and returns the pool best first.
     """
-    if not results:
-        return results
+    volumes = np.asarray(exposure.volumes, dtype=float)
+    notional = volumes * resolve_forward_curve(forward_price, len(volumes))
+    total_weight = risk.w_cost + risk.w_cvar + risk.w_opportunity + risk.w_execution
+    # Allow for solver tolerance when the schedule sits exactly on the limit.
+    limit = no_hedge_cost.mean * (1.0 + risk.max_premium + 1e-5)
 
-    factor_attrs = ("cost", "cvar", "opportunity_cost", "execution_risk")
-    norm_attrs = {
-        "cost": "cost_norm",
-        "cvar": "cvar_norm",
-        "opportunity_cost": "opportunity_norm",
-        "execution_risk": "execution_norm",
-    }
-    weight_for = {
-        "cost": risk.w_cost,
-        "cvar": risk.w_cvar,
-        "opportunity_cost": risk.w_opportunity,
-        "execution_risk": risk.w_execution,
-    }
-
-    raw = {
-        attr: np.array(
-            [float(getattr(item["score"], attr)) for item in results],
-            dtype=float,
-        )
-        for attr in factor_attrs
-    }
-
-    norm = {}
-    for attr in factor_attrs:
-        vals = raw[attr]
-        lo = float(vals.min())
-        hi = float(vals.max())
-        span = hi - lo
-        norm[attr] = (vals - lo) / span if span > eps else np.zeros_like(vals)
-
-    for i, item in enumerate(results):
+    for item in results:
         score = item["score"]
-        for attr in factor_attrs:
-            setattr(score, norm_attrs[attr], float(norm[attr][i]))
-        score.blended = float(
-            sum(weight_for[attr] * norm[attr][i] for attr in factor_attrs)
-        )
+        score.prior_penalty = 0.0
 
-    return sorted(results, key=lambda item: item["score"].blended)
+        if hedge_prior is not None and deviation_weight > 0:
+            fractions = estimate_hedge_fractions_for_execution(
+                params=item["params"],
+                horizon=len(volumes),
+                forecast_obj=forecast_obj,
+                price_history=price_history,
+                long_run_vol=long_run_vol,
+            )
+            score.prior_penalty = float(
+                deviation_weight * total_weight
+                * np.sum(notional * (fractions - hedge_prior) ** 2)
+            )
+
+        score.blended = float(
+            risk.w_cost * score.cost
+            + risk.w_cvar * score.cvar
+            + risk.w_opportunity * score.opportunity_cost
+            + risk.w_execution * score.execution_risk
+            + score.prior_penalty
+        )
+        score.within_premium = bool(score.cost <= limit)
+
+    return sorted(
+        results,
+        key=lambda item: (not item["score"].within_premium, item["score"].blended),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -385,7 +377,6 @@ def evaluate_candidates(
     n_jobs: int = 4,
     price_history: "np.ndarray | None" = None,
     long_run_vol: "float | None" = None,
-    normalize: bool = False,
 ) -> list[dict]:
     """
     Evaluate hedge candidates and return ranked results.
@@ -503,12 +494,6 @@ def evaluate_candidates(
     workers = max(1, min(n_jobs, len(candidates)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(_eval_one, candidates))
-
-    if normalize:
-        # Single-call pool == full candidate set, so normalize here.
-        # In the fan-out agent workflow this is left False and blend_scores()
-        # is applied once after the per-family results are merged.
-        return blend_scores(results, risk)
 
     results.sort(key=lambda item: item["score"].blended)
 

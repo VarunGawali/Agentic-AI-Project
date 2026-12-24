@@ -474,13 +474,9 @@ class FactorScore:
     execution_risk: float
     blended: float = 0.0
 
-    # Pool-normalized components in [0, 1] (filled by scorer.blend_scores).
-    # These make the four factors comparable regardless of dollar magnitude;
-    # `blended` becomes the weighted sum of these, i.e. a unitless index.
-    cost_norm: float = 0.0
-    cvar_norm: float = 0.0
-    opportunity_norm: float = 0.0
-    execution_norm: float = 0.0
+    # Filled by scorer.score_like_optimizer.
+    prior_penalty: float = 0.0     # cost of departing from the hedge prior
+    within_premium: bool = True    # expected cost is inside RiskAppetite.max_premium
 
     def __post_init__(self):
         self.cost = float(self.cost)
@@ -488,10 +484,6 @@ class FactorScore:
         self.opportunity_cost = float(self.opportunity_cost)
         self.execution_risk = float(self.execution_risk)
         self.blended = float(self.blended)
-        self.cost_norm = float(self.cost_norm)
-        self.cvar_norm = float(self.cvar_norm)
-        self.opportunity_norm = float(self.opportunity_norm)
-        self.execution_norm = float(self.execution_norm)
 
 
 # ---------------------------------------------------------------------------

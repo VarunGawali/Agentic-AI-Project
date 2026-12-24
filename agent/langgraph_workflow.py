@@ -85,7 +85,7 @@ from hedging_assistant.engines.cost_simulator import simulate_cost
 from hedging_assistant.engines.hedge_prior import compute_hedge_prior
 from hedging_assistant.engines.optimizer import optimize_cvar_lp_params
 from hedging_assistant.engines.utils import resolve_forward_curve
-from hedging_assistant.engines.scorer import evaluate_candidates, blend_scores
+from hedging_assistant.engines.scorer import evaluate_candidates, score_like_optimizer
 
 
 # ---------------------------------------------------------------------------
@@ -951,8 +951,19 @@ def node_explore_collect(state: AgentState) -> dict:
         compute_ci=False,
     )
 
-    # --- Pool-level normalize + blend, then sort (magnitude-invariant ranking) ---
-    all_results = blend_scores(all_results, risk)
+    # --- Score everything on the optimizer's own objective ---
+    all_results = score_like_optimizer(
+        all_results,
+        risk=risk,
+        exposure=exposure,
+        forecast_obj=forecast_obj,
+        forward_price=forward_price,
+        no_hedge_cost=no_hedge_cost,
+        hedge_prior=hedge_prior,
+        deviation_weight=HEDGE_PRIOR_WEIGHT,
+        price_history=price_history,
+        long_run_vol=long_run_vol,
+    )
     # List the recommendation first; benchmarks follow in score order.
     all_results.sort(key=lambda item: item["params"] is not cvar_lp_params)
 
@@ -965,7 +976,7 @@ def node_explore_collect(state: AgentState) -> dict:
             f"Strategy={params.strategy_type.value}; "
             f"mean=${cost.mean:,.0f}; CVaR=${cost.cvar:,.0f}; "
             f"opp=${score.opportunity_cost:,.0f}; exec=${score.execution_risk:,.0f}; "
-            f"blended_idx={score.blended:.3f}"
+            f"prior=${score.prior_penalty:,.0f}; score=${score.blended:,.0f}"
         )
         records.append(CandidateRecord(params=params, score=score, accepted=False, note=note))
 

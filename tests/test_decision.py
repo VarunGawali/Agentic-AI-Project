@@ -99,3 +99,27 @@ def test_solver_failure_is_not_replaced_by_a_benchmark(no_llm, monkeypatch):
     monkeypatch.setattr(workflow, "optimize_cvar_lp_params", fail)
     with pytest.raises(RuntimeError, match="solver failed"):
         _run()
+
+
+@pytest.mark.parametrize("carry", [-0.1, 0.0, 0.1, 0.3])
+def test_no_benchmark_the_optimizer_could_pick_scores_better(no_llm, carry):
+    rec = _run(carry)
+    lp, benchmarks = rec.trace[0].score, [c.score for c in rec.trace[1:]]
+    assert lp.within_premium
+    fixed = [
+        c.score.blended for c in rec.trace[1:]
+        if c.params.strategy_type == StrategyType.STAGGERED and c.score.within_premium
+    ]
+    assert fixed and lp.blended <= min(fixed) * (1 + 1e-4)
+    order = [(not s.within_premium, s.blended) for s in benchmarks]
+    assert order == sorted(order)
+
+
+def test_schedules_over_the_premium_limit_are_flagged(no_llm):
+    rec = _run(0.3)
+    full = next(
+        c for c in rec.trace
+        if c.params.strategy_type == StrategyType.STAGGERED and c.params.base_fraction == 1.0
+    )
+    assert full.score.cost > 1.01 * _no_hedge(rec)
+    assert not full.score.within_premium

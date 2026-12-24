@@ -84,7 +84,7 @@ const CustomTooltip = ({ active, payload }) => {
         CVaR 95: <strong style={{ color: '#e05c5c' }}>${d.y?.toFixed(2)}M</strong>
       </div>
       <div style={{ color: '#ccc' }}>
-        Blended score: <strong>{d.blended?.toFixed(2)}</strong>
+        Score: <strong>${d.blended?.toFixed(2)}M</strong>
       </div>
     </div>
   )

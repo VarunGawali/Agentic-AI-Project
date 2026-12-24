@@ -606,7 +606,9 @@ def recommend(req: RecommendRequest) -> dict:
                     "cvar": round(record.score.cvar / 1e6, 2),
                     "opportunity_cost": round(record.score.opportunity_cost / 1e6, 2),
                     "execution_risk": round(record.score.execution_risk / 1e6, 2),
-                    "blended": round(record.score.blended, 4),
+                    "prior_penalty": round(record.score.prior_penalty / 1e6, 2),
+                    "blended": round(record.score.blended / 1e6, 2),
+                    "within_premium": bool(record.score.within_premium),
                     "accepted": bool(record.accepted),
                     "note": record.note,
                 }

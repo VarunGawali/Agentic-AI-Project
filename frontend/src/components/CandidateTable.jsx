@@ -21,7 +21,7 @@ export default function CandidateTable({ candidates }) {
             <th>Hedge %</th>
             <th>E[Cost] ($M)</th>
             <th>CVaR 95 ($M)</th>
-            <th>Blended Score</th>
+            <th>Score ($M)</th>
             <th>vs No Hedge ($M)</th>
             <th></th>
           </tr>
@@ -44,12 +44,19 @@ export default function CandidateTable({ candidates }) {
                     : '—'
                   }
                 </td>
-                <td>{c.accepted && <span className="badge-winner">✓ CHOSEN</span>}</td>
+                <td>
+                  {c.accepted && <span className="badge-winner">✓ CHOSEN</span>}
+                  {c.within_premium === false && <span style={{ color: '#888' }}>over cost limit</span>}
+                </td>
               </tr>
             )
           })}
         </tbody>
       </table>
+      <p style={{ fontSize: 11, color: '#888', margin: '8px 0 0' }}>
+        Score is the optimizer's own objective: weighted cost and risk, plus a penalty for
+        moving away from the target hedge. Lower is better.
+      </p>
     </div>
   )
 }

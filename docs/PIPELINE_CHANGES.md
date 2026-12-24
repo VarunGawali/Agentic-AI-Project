@@ -30,6 +30,8 @@ On daily data the old model beat naive and its replacement did not. See section 
 
 ## 4. Scorer: magnitude normalization + opportunity cost dropped
 
+> Superseded by section 16: scores are in dollars again and `blend_scores()` is gone.
+
 - **`blend_scores()`** (new in `engines/scorer.py`): min-max normalizes each of the
   four factors to [0,1] across the candidate pool before weighting, so cost/CVaR
   (~$50–60M) no longer swamp opportunity/execution (~$0.5–2M). Blended score is now
@@ -360,7 +362,29 @@ Real WTI spot history (ends January 2019), parametric curves, default weights, 6
 | +30% | 0% | 34% to 7% | 1.00% | 40.6 to 38.7 |
 
 Known issues:
-- **The blended score disagrees with the LP in contango.** At +10% the LP ranks 45th of
-  46. The score rescales each factor to its range across the candidates, so a $0.2M cost
-  spread counts as much as a $12M CVaR spread; the LP weighs both in dollars.
+- The blended score ranked the LP 45th of 46 at +10% carry. Fixed in section 16.
 - `engines/mpc.py` (not used by the live workflow) still applies the strict rule.
+
+---
+
+## 16. Benchmarks are scored on the optimizer's objective
+
+`score_like_optimizer()` replaces `blend_scores()`. The score is the CVaR-LP objective in
+dollars: weighted cost, CVaR, opportunity and execution cost, plus the hedge-prior
+penalty. Min-max scaling is gone; it gave a $0.2M cost spread the same weight as a $12M
+CVaR spread. Candidates over the premium limit are listed last as "over cost limit".
+The recommended hedge does not change. For path-dependent strategies the prior penalty
+uses the hedge on the median price path, as the execution cost already did.
+
+The LP now ranks 1st at all seven carries tested, -10% to +30%.
+
+**That ranking is not evidence that the LP is better.** It is the minimiser of this score
+among fixed schedules, so no fixed schedule within the limit can beat it. The prior
+penalty decides the comparison with a flat 100% hedge:
+
+| Flat curve ($M) | Score without prior | Prior penalty | Score |
+|---|---|---|---|
+| CVaR-LP (83% average) | 58.69 | 2.30 | 60.99 |
+| Hedge 100% now | 57.14 | 4.56 | 61.70 |
+
+Whether the prior earns its place needs a backtest on real futures prices.
