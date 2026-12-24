@@ -27,9 +27,8 @@ from importlib import import_module
 from pathlib import Path
 
 import joblib
-from hedging_assistant.engines.xgb_garch_forecaster import forecast_xgb_garch_t
-from hedging_assistant.engines.ml_vol_forecaster import forecast_ml_vol_t
-from hedging_assistant.engines.ensemble_forecaster import forecast_ensemble_t
+from hedging_assistant.engines.har_vol_forecaster import forecast_har_vol
+from hedging_assistant.engines.ensemble_forecaster import forecast_ensemble
 import numpy as np
 import pandas as pd
 import scipy.stats
@@ -399,11 +398,9 @@ def _forecast_impl(
     if selected_window <= 1:
         raise ValueError("calibration_window must be greater than 1.")
 
-    if len(series) < selected_window + 1:
-        raise ValueError(
-            f"Not enough prices for calibration_window={selected_window}. "
-            f"Need {selected_window + 1}, got {len(series)}."
-        )
+    # The window counts resampled periods, so weekly and monthly series are
+    # often shorter than the requested window.
+    selected_window = min(selected_window, len(series) - 1)
 
     calibration_prices = series.iloc[-(selected_window + 1):]
 
@@ -474,6 +471,15 @@ def _forecast_impl(
     }
 
 
+# Model names used by earlier versions of the API and dashboard.
+MODEL_ALIASES = {
+    "xgb-garch-t": "har-garch",
+    "xgb-vol-t": "har-garch",
+    "ml-vol-t": "har-garch",
+    "ensemble-t": "har-garch",
+}
+
+
 # ---------------------------------------------------------------------------
 # Public forecast function
 # ---------------------------------------------------------------------------
@@ -488,17 +494,20 @@ def forecast(
     use_cache: bool = True,
     distribution: str = "normal",
     use_regime: bool = False,
-    model: str = "xgb-garch-t",
+    model: str = "har-garch",
 ) -> PriceForecast:
     """
     Unified forecaster entry point.
 
     Default:
-        model="xgb-garch-t"
+        model="har-garch"
 
     Supported models:
-        xgb-garch-t:
-            XGBoost drift + GARCH(1,1)-t residual volatility.
+        har-garch:
+            Equal mixture of HAR and GJR-GARCH volatility paths.
+
+        har:
+            HAR volatility only.
 
         gbm / normal:
             Legacy GBM-Sobol-Antithetic normal shocks.
@@ -508,7 +517,6 @@ def forecast(
 
     Notes:
         GBM path is retained as a baseline/backtest fallback.
-        Live Phase 3 pipeline should use XGB-GARCH-t.
     """
 
     model = model.lower().strip()
@@ -521,59 +529,25 @@ def forecast(
     if n_paths <= 0:
         raise ValueError("n_paths must be greater than 0.")
 
-    if model not in {"xgb-garch-t", "xgb-vol-t", "ml-vol-t", "ensemble-t",
-                     "gbm", "normal", "student-t"}:
+    model = MODEL_ALIASES.get(model, model)
+
+    if model not in {"har-garch", "har", "gbm", "normal", "student-t"}:
         raise ValueError(
-            "model must be one of: 'xgb-garch-t', 'xgb-vol-t', 'ensemble-t', "
-            "'gbm', 'normal', 'student-t'."
+            "model must be one of: 'har-garch', 'har', 'gbm', 'normal', 'student-t'."
         )
 
-    # Ensemble volatility forecaster (monthly only; daily/weekly -> student-t GBM).
-    if model == "ensemble-t":
-        if frequency != "M":
-            logger.warning(
-                "ensemble-t targets monthly procurement; frequency=%s -> student-t GBM.",
-                frequency,
+    if model in {"har-garch", "har"}:
+        if frequency == "M":
+            # calibration_window is ignored: HAR needs the full history.
+            forecaster = forecast_ensemble if model == "har-garch" else forecast_har_vol
+            return forecaster(
+                history=history, horizon=horizon, n_paths=n_paths, seed=seed
             )
-            model = "student-t"
-        else:
-            return forecast_ensemble_t(
-                history=history,
-                horizon=horizon,
-                n_paths=n_paths,
-                seed=seed,
-                calibration_window=calibration_window or 1500,
-                daily_steps={"D": 1, "W": 5, "M": 21}["M"],
-            )
-
-    # -----------------------------------------------------------------------
-    # XGB-Vol-t forecaster: ML predicts VOLATILITY (the forecastable signal);
-    # prices are simulated driftless. Replaces the legacy XGB-GARCH-t drift
-    # model, which pointed ML at price direction (unforecastable) and produced
-    # a biased mean + vacuous intervals. The "xgb-garch-t" id is kept as an
-    # alias so existing configs/UI keep working.
-    # Operates on daily history; daily/weekly procurement still routes to the
-    # student-t GBM baseline.
-    # -----------------------------------------------------------------------
-
-    _DAILY_STEPS = {"D": 1, "W": 5, "M": 21}
-
-    if model in {"xgb-garch-t", "xgb-vol-t", "ml-vol-t"}:
-        if frequency != "M":
-            logger.warning(
-                "xgb-vol-t targets monthly procurement (21-day periods); "
-                "frequency=%s — routing to student-t GBM instead.", frequency
-            )
-            model = "student-t"
-        else:
-            return forecast_ml_vol_t(
-                history=history,
-                horizon=horizon,
-                n_paths=n_paths,
-                seed=seed,
-                calibration_window=calibration_window or 1500,
-                daily_steps=_DAILY_STEPS["M"],
-            )
+        logger.warning(
+            "%s supports monthly planning only; using student-t GBM for frequency=%s.",
+            model, frequency,
+        )
+        model = "student-t"
 
     # -----------------------------------------------------------------------
     # Legacy GBM fallback / benchmark path
@@ -660,7 +634,7 @@ if __name__ == "__main__":
         n_paths=512,
         seed=42,
         calibration_window=1000,
-        model="xgb-garch-t",
+        model="har-garch",
     )
 
     print("===== FORECAST OUTPUT =====")

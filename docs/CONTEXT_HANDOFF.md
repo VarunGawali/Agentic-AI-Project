@@ -4,6 +4,11 @@ Branch: `claude/eloquent-allen-tyih6a` (pushed through commit `7b3782b`).
 Full change history/rationale also lives in `docs/PIPELINE_CHANGES.md` (sections
 1-9 = earlier session work, section 10 = most recent work, below).
 
+> **Partly superseded.** Sections 11 and 12 of `docs/PIPELINE_CHANGES.md` take
+> precedence. In particular: the forecaster is now HAR + GARCH with no XGBoost and no
+> drift term; the CVaR-LP is one candidate among about 46, not automatically the
+> recommendation; and no savings figure has been validated on real futures prices.
+
 ## What this project is
 
 An AI procurement/hedging decision assistant for crude oil (WTI) procurement
@@ -31,8 +36,7 @@ Everything below follows from these three facts.
 
 ```
 EIA/Yahoo price history
-  -> Forecaster: XGB-Vol-t / XGB-Ensemble-t (ML predicts VOLATILITY, driftless
-     Student-t Monte Carlo + a NEW subtle bounded drift term, see below)
+  -> Forecaster: HAR + GARCH volatility, driftless Student-t Monte Carlo
   -> Forward curve: parametric contango/backwardation, EIA RCLC1-4 futures, or
      Yahoo Finance dated WTI futures (NEW)
   -> Hedge Prior: closed-form "Curve Diagnosis" per-period hedge shape (NEW)

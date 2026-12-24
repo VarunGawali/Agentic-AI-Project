@@ -196,6 +196,7 @@ def walk_forward_validate(
             seed=seed,
             calibration_window=calibration_window,
             use_cache=False,
+            model="gbm",
         )
 
         # 2. Pick best hedge ratio using current scorer

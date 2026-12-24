@@ -392,7 +392,7 @@ def _initial_state(
     calibration_window: int | None = 1000,
     distribution: str = "normal",
     use_regime: bool = False,
-    model: str = "xgb-garch-t",
+    model: str = "har-garch",
 ) -> AgentState:
     return {
         "history": history,
@@ -585,7 +585,7 @@ def node_forecast(state: AgentState) -> dict:
         use_cache=True,
         distribution=state.get("distribution", "normal"),
         use_regime=state.get("use_regime", False),
-        model=state.get("model", "xgb-garch-t"),
+        model=state.get("model", "har-garch"),
     )
 
     msg = (
@@ -1299,7 +1299,7 @@ def run_agent(
     calibration_window: int | None = 1000,
     distribution: str = "normal",
     use_regime: bool = False,
-    model: str = "xgb-garch-t",
+    model: str = "har-garch",
 ) -> Recommendation:
     initial = _initial_state(
         history=history,

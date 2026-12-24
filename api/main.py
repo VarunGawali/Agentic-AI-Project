@@ -11,7 +11,7 @@ Current integration:
         assess -> forecast -> explore -> arbitrate -> explain
 
 Phase 3:
-    - Supports XGB-GARCH-t as the default forecaster
+    - Supports HAR+GARCH as the default forecaster
     - Supports 4-factor scoring controls:
         expected cost
         CVaR
@@ -187,8 +187,8 @@ class RecommendRequest(BaseModel):
         description="Weight on execution risk.",
     )
     model: str = Field(
-        "xgb-garch-t",
-        pattern="^(xgb-garch-t|xgb-vol-t|ensemble-t|gbm|normal|student-t|hmm)$",
+        "har-garch",
+        pattern="^(har-garch|har|xgb-garch-t|xgb-vol-t|ensemble-t|gbm|normal|student-t|hmm)$",
         description="Forecast model.",
     )
     n_paths: int = Field(
@@ -455,29 +455,7 @@ def ready() -> dict:
     checks: dict[str, str] = {}
     ok = True
 
-    # Check 1: XGBoost model artifact resolvable
-    try:
-        from engines.xgb_garch_forecaster import (
-            DEFAULT_MODEL_PATH,
-            _blob_configured,
-            _download_artifact_from_blob,
-        )
-        blob_name = os.environ.get("XGB_MODEL_BLOB_NAME", "xgb_drift_model.json")
-        if _blob_configured():
-            data = _download_artifact_from_blob(blob_name)
-            checks["xgb_model"] = "blob_ok" if data is not None else "blob_missing"
-            if data is None:
-                ok = False
-        elif DEFAULT_MODEL_PATH.exists():
-            checks["xgb_model"] = "local_ok"
-        else:
-            checks["xgb_model"] = "missing"
-            ok = False
-    except Exception as exc:
-        checks["xgb_model"] = f"error: {exc}"
-        ok = False
-
-    # Check 2: Azure OpenAI configured (warn only — deterministic fallback available)
+    # Check 1: Azure OpenAI configured (warn only — deterministic fallback available)
     azure_key = os.environ.get("AZURE_OPENAI_API_KEY")
     azure_endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT")
     if azure_key and azure_endpoint:
@@ -485,14 +463,14 @@ def ready() -> dict:
     else:
         checks["azure_openai"] = "not_configured (deterministic fallback active)"
 
-    # Check 3: EIA API key present
+    # Check 2: EIA API key present
     if os.environ.get("EIA_API_KEY"):
         checks["eia_api_key"] = "present"
     else:
         checks["eia_api_key"] = "missing"
         ok = False
 
-    # Check 4: Azure Blob Storage (optional)
+    # Check 3: Azure Blob Storage (optional)
     if os.environ.get("AZURE_STORAGE_CONNECTION_STRING"):
         checks["azure_blob"] = "configured"
     else:
@@ -540,13 +518,13 @@ def recommend(req: RecommendRequest) -> dict:
         )
 
         # Model mapping:
-        # xgb-garch-t -> Phase 3 forecaster
+        # har-garch, har -> HAR / HAR+GARCH volatility forecasters
         # student-t   -> legacy GBM with Student-t shocks
         # normal/gbm  -> legacy GBM normal shocks
         # hmm         -> legacy GBM with regime hook
         if req.model == "student-t":
             distribution = "student-t"
-            model = "gbm"
+            model = "student-t"
             use_regime = False
         elif req.model == "hmm":
             distribution = "normal"
@@ -556,13 +534,9 @@ def recommend(req: RecommendRequest) -> dict:
             distribution = "normal"
             model = "gbm"
             use_regime = False
-        elif req.model == "ensemble-t":
-            distribution = "normal"
-            model = "ensemble-t"
-            use_regime = False
         else:
             distribution = "normal"
-            model = "xgb-garch-t"
+            model = req.model
             use_regime = False
 
         # Build the forward CURVE. Either from real EIA WTI futures (RCLC1-4) or

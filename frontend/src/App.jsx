@@ -19,7 +19,7 @@ const DEFAULT_PARAMS = {
   cvar_weight: 1.0,
   opportunity_weight: 0.5,
   execution_weight: 0.25,
-  model: 'xgb-garch-t',
+  model: 'har-garch',
   n_paths: 1024,
   frequency: 'M',
   calibration_window: 1000,
@@ -133,9 +133,9 @@ export default function App() {
 
   const handleFrequencyChange = useCallback(
     (frequency) => {
-      // xgb-garch-t is monthly-only; switch model automatically
+      // HAR models are monthly-only; switch model automatically
       const model =
-        frequency === 'M' ? 'xgb-garch-t' : 'student-t'
+        frequency === 'M' ? 'har-garch' : 'student-t'
       // Reset horizon to a sensible default for the new granularity
       const horizonDefaults = { D: 20, W: 12, M: 6 }
       const next = { ...params, frequency, model, horizon: horizonDefaults[frequency] }
@@ -404,8 +404,8 @@ export default function App() {
 
           <div className="model-toggle">
             {[
-              { key: 'xgb-garch-t', label: 'XGB Volatility', monthlyOnly: true },
-              { key: 'ensemble-t', label: 'XGB Ensemble', monthlyOnly: true },
+              { key: 'har-garch', label: 'HAR + GARCH', monthlyOnly: true },
+              { key: 'har', label: 'HAR Volatility', monthlyOnly: true },
               { key: 'student-t', label: 'GBM Student-t', monthlyOnly: false },
             ].map(({ key, label, monthlyOnly }) => {
               const disabled = monthlyOnly && params.frequency !== 'M'

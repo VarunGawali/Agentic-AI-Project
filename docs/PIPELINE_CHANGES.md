@@ -12,71 +12,19 @@ The original pipeline was: **XGB drift forecast → 6 strategy candidates → 4-
 scorer picks a winner → LLM arbitrates**. Investigation showed several parts were
 either broken or economically vacuous. The pipeline is now:
 
-**ML volatility forecast (unbiased, calibrated) → forward curve (the basis) →
+**HAR + GARCH volatility forecast → forward curve (the basis) →
 CVaR-LP optimizer (the decision) → LLM as the explain/orchestration layer**, with
 the old strategies demoted to **benchmarks** and DP repositioned as **receding-horizon
 control (MPC)**.
 
 ---
 
-## 1. The two empirical findings that reframed everything
+## 1-3. Forecasting (corrected)
 
-Measured by walk-forward backtest on WTI daily history (2010–2026):
-
-| Signal | Result | Implication |
-|---|---|---|
-| **Price direction** | Information coefficient ≈ **0** (even in-sample) | Cannot forecast direction → cannot promise price-prediction savings |
-| **Volatility** | Trailing→forward vol Spearman IC ≈ **0.4–0.5** | Vol *is* forecastable → point ML there |
-
-Consequence: hedging's expected saving is `f·(E[spot] − F)`. With a driftless
-(honest) forecast and `forward = spot`, that is **zero**, so no strategy can beat
-no-hedge on expected cost. The only honest sources of value are **(a) the
-forward-curve basis** and **(b) risk (CVaR) reduction**.
-
----
-
-## 2. Forecaster: XGB-GARCH-t (drift) → XGB-Vol-t (volatility)
-
-**Problem found.** The old `xgb-garch-t` pointed XGBoost at *drift* (direction).
-It was biased (median terminal drift +12%, mean +200–316% from daily-drift
-compounding over 126 steps) and produced **vacuous intervals** (100% of realized
-prices fell inside p10–p90 — an interval that is never wrong carries no
-information, so its CVaR is meaningless).
-
-**Fix.** New `engines/ml_vol_forecaster.py` (`forecast_ml_vol_t`, "XGB-Vol-t"):
-- XGBoost predicts **forward realized volatility** from HAR features (trailing RV
-  over 5/21/63/126 days, etc.).
-- Prices simulate **driftless** (martingale, `E[spot] ≈ forward`) with Student-t
-  shocks scaled by the ML vol × a calibration factor (`vol_scale ≈ 1.25`).
-
-**Result (walk-forward, 115 windows):** median drift **+0.0%** (was +12%), mean
-+7.0% matching realized +6.3%, coverage **86%/94%** (was vacuous 100%/100%),
-out-of-sample vol IC **+0.27**. Beats naive GBM by **~24% CRPS** (9.85 vs 13.02)
-and removes GBM's +2.5% drift bias.
-
-`engines/forecaster.py` now routes `xgb-garch-t` / `xgb-vol-t` / `ml-vol-t` to the
-new forecaster; the legacy drift model + id are kept as an alias for compatibility.
-
----
-
-## 3. Ensemble forecaster (prototype, not yet productionized)
-
-Built a multi-model ensemble matching the "Level anchor + Vol/Tail engine +
-Scenario generator + CRPS selector" design: members = {XGB-HAR vol, GJR-GARCH-t
-vol (reusing `fit_garch_t_on_residuals`), EWMA/RiskMetrics vol}, mixture combined
-by trailing-CRPS dynamic weights, driftless Student-t simulation.
-
-**Finding:** the ensemble **matches** the single XGB-Vol-t on CRPS (the selector
-correctly concentrates on the best member) with slightly better tail coverage
-(93% vs 91%). Its value is **robustness/insurance across regimes**, not raw
-accuracy on this data.
-
-**Productionized** as `engines/ensemble_forecaster.py` (`forecast_ensemble_t`,
-"XGB-Ensemble-t"), selectable via `model="ensemble-t"` through the dispatcher /
-API / frontend ("XGB Ensemble"). It pools driftless Student-t paths across the
-three members (weighted mixture), so **model disagreement widens the tails** — and
-because the agent's LP consumes exactly those paths, selecting the ensemble model
-*is* the "ensemble distribution → CVaR-LP" robustness wiring.
+Earlier versions of these sections said XGB-GARCH-t was badly broken and that
+XGBoost volatility was a large improvement. **That was wrong.** The diagnosis fed
+monthly prices to a model that expects daily prices, which inflated its volatility.
+On daily data the old model beat naive and its replacement did not. See section 12.
 
 ---
 
@@ -121,7 +69,8 @@ because the agent's LP consumes exactly those paths, selecting the ensemble mode
   echoes `forward_curve` + `forward_carry`.
 - Frontend: a **"Curve Shape"** slider (backwardation ↔ contango).
 
-**Backtest proof (real WTI paths, driftless XGB-vol forecast, CVaR-LP):**
+**Mechanism check, not evidence of savings.** The curves below are invented, and the
+flat curve "saves" 1.54% only because prices rose in the test window:
 
 | Forward curve | avg hedge | savings vs no-hedge |
 |---|---|---|
@@ -131,7 +80,7 @@ because the agent's LP consumes exactly those paths, selecting the ensemble mode
 
 The basis creates a **monotonic, controllable savings gradient**; with cost-priority
 weights the optimizer correctly hedges backwardation and abstains in contango.
-**This is the mechanism that turns "no strategy beats no-hedge" into real savings.**
+Real savings need a backtest on historical futures prices.
 
 ---
 
@@ -300,3 +249,31 @@ Known issues, not fixed here:
   mean above spot, which the LP reads as an expected saving from hedging.
 
 Regression tests: `tests/test_prior_and_vol_scaling.py`.
+
+---
+
+## 12. Forecaster rebuilt on a rolling backtest
+
+148 six-month forecasts of real WTI spot prices, 1994-2018 (`arch.data.wti`). Skill is
+the reduction in CRPS relative to naive: a random walk with trailing 250-day volatility.
+
+| Model | 1994-2005 | 2006-2018 | All | All, 90% interval |
+|---|---|---|---|---|
+| **HAR + GARCH (default)** | +0.6% | +3.2% | **+2.1%** | +0.8 to +3.5 |
+| HAR | +0.1% | +2.8% | +1.6% | +0.3 to +3.0 |
+| HAR + XGBoost correction | -1.6% | +2.8% | +0.8% | -0.8 to +2.4 |
+| HAR on the last 1,000 days only | -2.2% | -7.8% | -5.3% | -9.9 to -1.2 |
+| Previous default (XGBoost volatility + drift) | -5.9% | -2.8% | -4.1% | -8.4 to -0.4 |
+
+- **XGBoost is not used.** The rule, set before the run, was that it must beat plain HAR
+  in both periods. It was 1.8% worse in the first and level in the second.
+- **HAR always uses the full history**; `calibration_window` now affects only the GBM models.
+- **No drift term and no 1.25x widening.** Neither helped in either period.
+- The gains over naive are small, and mostly from the later period. HAR and the GARCH
+  simulation are statistically tied. The mixture was chosen after seeing both periods,
+  so treat its margin over HAR as unconfirmed.
+- The data ends in January 2019, so 2020 and 2022 are untested. Rerun on newer prices:
+  `python -m hedging_assistant.backtest.forecast_eval --csv data/raw/wti_price_history.csv`
+- Old model names (`xgb-garch-t`, `xgb-vol-t`, `ensemble-t`) now select the default.
+
+`tests/test_forecasters.py` fails if the default model stops beating naive.
