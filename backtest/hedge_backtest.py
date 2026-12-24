@@ -27,6 +27,7 @@ import pandas as pd
 from hedging_assistant.agent.langgraph_workflow import solve_schedule
 from hedging_assistant.contracts import ExposureBook, PriceHistory, RiskAppetite
 from hedging_assistant.engines.forecaster import forecast
+from hedging_assistant.engines.price_view import cautious_view
 
 HORIZON = 4
 EXECUTION_COST = 0.05
@@ -91,9 +92,12 @@ def decide(case: dict, spot: pd.Series, risk: RiskAppetite, n_paths: int) -> np.
     """The schedule the live pipeline would have recommended on that date."""
     known = spot[: case["date"]]
     history = PriceHistory(dates=known.index.to_numpy(), prices=known.to_numpy())
-    params, _ = solve_schedule(
+    view = cautious_view(
         forecast(history, HORIZON, n_paths=n_paths, use_cache=False),
-        ExposureBook(volumes=[1e5] * HORIZON), risk, case["curve"], history.prices,
+        history.prices[-1], case["curve"],
+    )
+    params, _ = solve_schedule(
+        view, ExposureBook(volumes=[1e5] * HORIZON), risk, case["curve"], history.prices,
     )
     return np.asarray(params.fixed_fractions)
 
@@ -155,7 +159,7 @@ def main(n_paths: int = 2048) -> None:
     print(f"LP hedge: mean {average:.0%}, 10th-90th percentile of the monthly average "
           f"{np.percentile(lp.mean(axis=1), 10):.0%} to {np.percentile(lp.mean(axis=1), 90):.0%}")
     for label, mask in (
-        ("All", dates.year > 0), ("1994-2008", dates.year <= 2008), ("2009-2024", dates.year > 2008)
+        ("All", dates.year > 0), ("1994-2008", dates.year <= 2008), ("2009-2023", dates.year > 2008)
     ):
         print(f"\n{label}\n{summarize(costs, budget, mask).round(2).to_string()}")
 

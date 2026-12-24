@@ -4,12 +4,12 @@ Branch: `claude/eloquent-allen-tyih6a` (pushed through commit `7b3782b`).
 Full change history/rationale also lives in `docs/PIPELINE_CHANGES.md` (sections
 1-9 = earlier session work, section 10 = most recent work, below).
 
-> **Partly superseded.** Sections 11 to 17 of `docs/PIPELINE_CHANGES.md` take
+> **Partly superseded.** Sections 11 to 18 of `docs/PIPELINE_CHANGES.md` take
 > precedence. In particular: the forecaster is now HAR + GARCH with no XGBoost and no
 > drift term; the CVaR-LP schedule is always the recommendation and the
 > other strategies are benchmarks; on real
-> futures prices (section 17) the LP cut tail risk sharply, but savings are not
-> statistically proven and it did not beat a flat 100% hedge.
+> futures prices (sections 17 and 18) the LP cut tail risk sharply, but savings are not
+> statistically proven and it does not reliably beat a flat 100% hedge.
 
 ## What this project is
 

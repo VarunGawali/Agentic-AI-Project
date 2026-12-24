@@ -25,6 +25,12 @@ def no_llm(monkeypatch):
     monkeypatch.setattr(workflow, "_get_llm", lambda: None)
 
 
+@pytest.fixture
+def spot_view(monkeypatch):
+    """Centre the forecast on spot, so that hedging in contango costs a premium."""
+    monkeypatch.setattr(workflow, "cautious_view", lambda forecast, *_: forecast)
+
+
 @pytest.mark.parametrize("carry", [-0.1, 0.0, 0.2])
 def test_the_lp_schedule_is_the_recommendation(no_llm, carry):
     rec = _run(carry)
@@ -35,12 +41,19 @@ def test_the_lp_schedule_is_the_recommendation(no_llm, carry):
     assert rec.trace[0].params is params
 
 
-def test_schedule_responds_to_the_forward_curve(no_llm):
-    cheap, expensive = _run(-0.1), _run(0.2)
-    assert cheap.policy.hedge_fractions.mean() > expensive.policy.hedge_fractions.mean() + 0.3
+def test_contango_does_not_remove_protection(no_llm):
+    cheap, flat, expensive = (_run(c).policy.hedge_fractions.mean() for c in (-0.1, 0.0, 0.3))
+    assert cheap > flat > 0.5
+    assert expensive > 0.5
 
 
-def test_rationale_does_not_claim_savings_without_a_hedge(no_llm):
+def test_no_saving_is_claimed_when_the_curve_offers_none(no_llm):
+    rec = _run(0.0)
+    assert abs(rec.cost.mean / _no_hedge(rec) - 1) < 0.001
+    assert "expected cost about the same" in rec.rationale
+
+
+def test_rationale_does_not_claim_savings_without_a_hedge(no_llm, spot_view):
     rec = _run(0.2, max_premium=0.0)
     assert rec.policy.hedge_fractions.max() < 0.005
     assert "No hedge is recommended" in rec.rationale
@@ -51,7 +64,7 @@ def _no_hedge(rec):
 
 
 @pytest.mark.parametrize("premium", [0.005, 0.01])
-def test_premium_buys_a_hedge_but_never_exceeds_its_limit(no_llm, premium):
+def test_premium_buys_a_hedge_but_never_exceeds_its_limit(no_llm, spot_view, premium):
     rec = _run(0.3, max_premium=premium)
     extra = rec.cost.mean / _no_hedge(rec) - 1
     assert rec.policy.hedge_fractions.mean() > 0.05
@@ -115,7 +128,7 @@ def test_no_benchmark_the_optimizer_could_pick_scores_better(no_llm, carry):
     assert order == sorted(order)
 
 
-def test_schedules_over_the_premium_limit_are_flagged(no_llm):
+def test_schedules_over_the_premium_limit_are_flagged(no_llm, spot_view):
     rec = _run(0.3)
     full = next(
         c for c in rec.trace

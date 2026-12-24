@@ -431,3 +431,44 @@ Exploratory, run after seeing the results above, so treat as hypotheses:
 
 Limits: four-month horizon (the app defaults to six), overlapping decisions, no margin or
 credit cost, default risk weights only, and the agent's LLM steps are not involved.
+
+---
+
+## 18. Cautious price view in the optimizer
+
+**Problem.** The forecast was centred on spot. In contango, typically after a crash, that
+made hedging look expensive, so the premium limit cut the hedge just before prices
+recovered. In backwardation the opposite view, trusting the curve, was the worse forecast.
+
+**Change.** `engines/price_view.py`: each period's expected price is the higher of today's
+spot and the forward. The volatility forecast is unchanged. The LP, displayed costs and
+charts all use this view. It also removes the false saving on flat curves (section 11).
+
+**How it was chosen.** Variants were compared on WTI 1994-2008 only: four price views and
+three priors, then this one, preferred by a rule set beforehand. It was then run once on
+the data below, except that heating oil and gas were rerun after a units error in the
+execution cost (now $0.05 per barrel-equivalent).
+
+| | Average hedge | Saving, old / **new** | Worst 5% overrun, old / **new** | Saving, 100% hedge |
+|---|---|---|---|---|
+| WTI 1994-2008 (design) | 89% | 2.94 / **2.96%** | 5.9 / **4.7%** | 3.01% |
+| WTI 2009-2023 | 84% | 0.35 / **0.87%** | 12.8 / **4.9%** | 0.64% |
+| Heating oil 1994-2024 | 82% | 0.89 / **1.72%** | 16.0 / **4.0%** | 1.56% |
+| Natural gas, to 2024 | 97% | -2.84 / **-3.08%** | 11.6 / **1.7%** | -3.17% |
+
+Over all WTI decisions the LP saves 1.92% against no hedge (90% interval -0.19 to +3.92),
+with a worst-5% overrun of 4.8% against 31.1%. Its timing adds 0.34% (+0.17 to +0.53) over
+a constant hedge of the same average size; before, 0.09% (-0.14 to +0.35).
+
+What this does not show:
+- **It does not reliably beat a 100% hedge.** The extra saving is +0.23% (-0.19 to +0.73)
+  on WTI 2009-2023 and +0.15% (-0.23 to +0.63) on heating oil, for more overrun risk.
+- **Savings against no hedge are still not statistically proven,** and on natural gas
+  hedging cost money.
+- WTI 2009-2023 is not a clean holdout: its failures in section 17 motivated the change.
+  Heating oil and gas were not used, but heating oil moves with crude.
+- Without the prior, or with a neutral level of 1.0, the LP hedges about 100%. The prior's
+  50% neutral level is what keeps volume open; that is a business choice.
+
+`max_premium` still works but no longer binds in the live pipeline, because under this view
+hedging is never expected to cost more than waiting. The section 15 table is superseded.

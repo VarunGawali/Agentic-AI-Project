@@ -84,6 +84,7 @@ from hedging_assistant.engines.strategy_library import (
 from hedging_assistant.engines.cost_simulator import simulate_cost
 from hedging_assistant.engines.hedge_prior import compute_hedge_prior
 from hedging_assistant.engines.optimizer import optimize_cvar_lp_params
+from hedging_assistant.engines.price_view import cautious_view
 from hedging_assistant.engines.utils import resolve_forward_curve
 from hedging_assistant.engines.scorer import evaluate_candidates, score_like_optimizer
 
@@ -583,6 +584,8 @@ def node_forecast(state: AgentState) -> dict:
         use_regime=state.get("use_regime", False),
         model=state.get("model", "har-garch"),
     )
+    # The decision, its costs and the charts all use the same price view.
+    forecast_obj = cautious_view(forecast_obj, forecast_obj.start_price, state["forward_price"])
 
     msg = (
         f"[node_forecast] {forecast_obj.n_paths} paths × "
@@ -1067,10 +1070,15 @@ def node_explain(state: AgentState) -> dict:
         )
     else:
         cvar_cut = no_hedge_cost.cvar - best_cost.cvar
-        direction = "lower" if savings_vs_no_hedge >= 0 else "higher"
+        if abs(pct_savings) < 0.05:
+            cost_change = "expected cost about the same"
+        else:
+            cost_change = (
+                f"expected cost {'lower' if savings_vs_no_hedge > 0 else 'higher'} by "
+                f"${abs(savings_vs_no_hedge):,.0f} ({abs(pct_savings):.1f}%)"
+            )
         outcome = (
-            f"Modelled against no hedge: expected cost {direction} by "
-            f"${abs(savings_vs_no_hedge):,.0f} ({abs(pct_savings):.1f}%), "
+            f"Modelled against no hedge: {cost_change}, "
             f"CVaR {'lower' if cvar_cut >= 0 else 'higher'} by ${abs(cvar_cut):,.0f}."
         )
 
