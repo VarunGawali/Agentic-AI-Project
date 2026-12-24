@@ -303,13 +303,38 @@ weights, 6 months:
 These are model outputs on invented curves, not evidence of savings.
 
 Known issues:
-- **Benchmark look-ahead.** For trigger, volatility, hybrid and DP, the simulator reads
-  month t's spot price and then hedges month t at today's forward price. On a curve set
-  equal to the forecast mean, where a hedge fixed in advance saves nothing, DP "saved"
-  5.7% and trigger 5.3%. The dashboard marks these rows as optimistic. Earlier results
-  in which they beat the LP are not valid.
+- The benchmark simulator had look-ahead bias. Fixed in section 14.
 - **Cliff.** The savings constraint takes the hedge from 55-90% to 0% between +6% and
   +10% carry, leaving all tail risk open.
 - The flat-curve saving comes from the forecast mean sitting above spot (section 11).
 
 Tests: `tests/test_decision.py`.
+
+---
+
+## 14. Look-ahead removed from the benchmarks
+
+Trigger, volatility, hybrid and DP used to read month t's spot price and then hedge
+month t at today's forward price. Now they hedge month t at the end of month t-1:
+
+- the signal uses prices up to t-1 only (rules, DP table and its lookup);
+- the price paid is the forward at that time, `S[t-1] * F0[t] / F0[t-1]`, which assumes
+  the curve keeps today's shape as spot moves.
+
+On a curve equal to the forecast mean, where no strategy should save anything, DP went
+from "saving" 5.7% to 0.01%, and trigger from 5.3% to -0.03%.
+
+| Flat curve, 6 months | Expected cost ($M) | CVaR ($M) | Blended score |
+|---|---|---|---|
+| Hedge 100% now | 28.15 | 28.15 | 0.75 |
+| **CVaR-LP** | 28.22 | 29.74 | 0.88 |
+| Best hybrid | 28.60 | 37.78 | 1.76 |
+| Best volatility | 28.61 | 37.83 | 1.77 |
+| Best trigger | 28.62 | 38.12 | 1.85 |
+| DP | 28.59 | 37.76 | 1.85 |
+
+The LP ranks 2nd of 46 at -10%, 0%, +6% and +10% carry. Up to +6%, a flat 100% hedge beats it on
+modelled cost and CVaR: the pull towards the hedge prior keeps the LP below 100%, and
+the score does not count that. Any benchmark result produced before this fix is invalid.
+
+Tests: `tests/test_no_look_ahead.py` (all 9 fail on the old simulator).

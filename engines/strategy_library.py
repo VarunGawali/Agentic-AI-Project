@@ -12,7 +12,9 @@ Phase 3:
 
 Notes:
     - STAGGERED is path-independent and can be vectorized by simulator.
-    - TRIGGER / VOLATILITY / HYBRID / DP_OPTIMAL are path-dependent.
+    - TRIGGER / VOLATILITY / HYBRID / DP_OPTIMAL are path-dependent. They hedge
+      period t one period ahead, using only prices up to t-1, and pay the forward
+      price at that time (utils.forward_when_hedged).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from hedging_assistant.contracts import (
     HedgingPolicy,
     PriceForecast,
 )
-from hedging_assistant.engines.utils import resolve_forward_curve
+from hedging_assistant.engines.utils import forward_when_hedged, resolve_forward_curve
 
 
 # ---------------------------------------------------------------------------
@@ -278,14 +280,16 @@ def apply_strategy(
     fractions = np.empty(horizon, dtype=float)
 
     for t in range(horizon):
-        idx = len(hist) + t
-        p_now = float(price_path[t])
+        # Prices known when period t is hedged: history and simulated prices to t-1.
+        known = full[: len(hist) + t]
 
-        window_start = max(0, idx - ma_window + 1)
-        ma = float(full[window_start: idx + 1].mean())
+        if len(known):
+            p_now = float(known[-1])
+            ma = float(known[-ma_window:].mean())
+        else:
+            p_now = ma = 1.0  # no price yet, so no signal
 
-        rv_window = full[max(0, idx - ma_window): idx + 1]
-        realised_vol = _compute_vol(rv_window)
+        realised_vol = _compute_vol(known[-(ma_window + 1):])
 
         if not np.isfinite(realised_vol) or realised_vol <= 0:
             realised_vol = long_run_vol
@@ -382,7 +386,7 @@ def build_dp_table(
     Build Bellman-style DP hedge policy over a discretized state space.
 
     State:
-        (period t, price_bin, vol_bin)
+        (period t, price_bin, vol_bin), from prices known when t is hedged
 
     Action:
         Hedge fraction from discrete grid in [0, max_hedge]
@@ -442,24 +446,25 @@ def build_dp_table(
 
     for n in range(n_paths):
         for t in range(horizon):
-            if len(hist):
-                full_t = np.concatenate([hist, paths[n, : t + 1]])
+            # Same information and windows as the lookup in apply_strategy().
+            known = np.concatenate([hist[-(ma_window + 1):], paths[n, :t]])
+
+            if len(known):
+                p_now, ma = float(known[-1]), float(known[-ma_window:].mean())
             else:
-                full_t = paths[n, : t + 1]
+                p_now = ma = 1.0
 
-            ma = float(full_t[max(0, len(full_t) - ma_window):].mean())
+            realised_vol = _compute_vol(known[-(ma_window + 1):])
+            if realised_vol <= 0:
+                realised_vol = long_run_vol
 
-            # ma_window returns, matching the lookup window in apply_strategy().
-            rv_window = full_t[max(0, len(full_t) - ma_window - 1):]
-            realised_vol = max(_compute_vol(rv_window), 1e-8)
-
-            pb = _price_bin(paths[n, t], ma)
+            pb = _price_bin(p_now, ma)
             vb = _vol_bin(realised_vol, long_run_vol)
 
             state_matrix[n, t] = _state_idx(pb, vb)
 
     vol_mat = volumes[None, :, None]
-    fwd_mat = fwd[None, :, None]
+    fwd_mat = forward_when_hedged(paths, fwd)[:, :, None]
     path_mat = paths[:, :, None]
     action_mat = actions[None, None, :]
 

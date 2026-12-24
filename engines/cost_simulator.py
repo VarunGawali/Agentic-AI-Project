@@ -33,7 +33,7 @@ from hedging_assistant.contracts import (
 )
 
 from hedging_assistant.engines.strategy_library import apply_strategy, is_path_dependent
-from hedging_assistant.engines.utils import resolve_forward_curve
+from hedging_assistant.engines.utils import forward_when_hedged, resolve_forward_curve
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +195,9 @@ def simulate_cost(
             +
             sum_t((1 - hedge_fraction_t) * volume_t * spot_price_t)
 
+    Fixed schedules lock today's forward curve. Path-dependent strategies hedge
+    period t at the end of t-1 and pay the forward price at that time.
+
     Phase 3 behavior:
         If strategy is path-dependent, simulator automatically uses path-wise
         accurate evaluation even if mode='optimized' is passed.
@@ -316,44 +319,17 @@ def _simulate_cost_accurate(
     long_run_vol: "float | None" = None,
 ) -> np.ndarray:
     """
-    Path-wise simulation.
-
-    Required for:
-        TRIGGER
-        VOLATILITY
-        HYBRID
-        DP_OPTIMAL
+    Path-wise total costs for TRIGGER, VOLATILITY, HYBRID and DP_OPTIMAL.
     """
 
-    n_paths, horizon = paths.shape
-    total_costs = np.empty(n_paths, dtype=float)
-
-    for i in range(n_paths):
-        price_path = paths[i]
-
-        hedge_fractions = apply_strategy(
-            params=params,
-            price_path=price_path,
-            price_history=price_history,
-            long_run_vol=long_run_vol,
-        )
-
-        _validate_hedge_fractions(
-            hedge_fractions=hedge_fractions,
-            horizon=horizon,
-        )
-
-        hedged_cost = hedge_fractions * volumes * fwd_curve
-
-        unhedged_cost = (
-            (1.0 - hedge_fractions)
-            * volumes
-            * price_path
-        )
-
-        total_costs[i] = np.sum(hedged_cost + unhedged_cost)
-
-    return total_costs
+    return _period_costs_accurate(
+        paths=paths,
+        volumes=volumes,
+        params=params,
+        fwd_curve=fwd_curve,
+        price_history=price_history,
+        long_run_vol=long_run_vol,
+    ).sum(axis=1)
 
 
 # ---------------------------------------------------------------------------
@@ -465,15 +441,20 @@ def _period_costs_accurate(
     volumes: np.ndarray,
     params: StrategyParams,
     fwd_curve: np.ndarray,
+    price_history: "np.ndarray | None" = None,
+    long_run_vol: "float | None" = None,
 ) -> np.ndarray:
     """
     Path-wise per-period costs for path-dependent strategies.
+
+    Each period is hedged one period ahead at the forward price of that time.
 
     Returns:
         array of shape (n_paths, horizon)
     """
 
     n_paths, horizon = paths.shape
+    fwd_paid = forward_when_hedged(paths, fwd_curve)
     period_costs = np.empty((n_paths, horizon), dtype=float)
 
     for i in range(n_paths):
@@ -482,6 +463,8 @@ def _period_costs_accurate(
         hedge_fractions = apply_strategy(
             params=params,
             price_path=price_path,
+            price_history=price_history,
+            long_run_vol=long_run_vol,
         )
 
         _validate_hedge_fractions(
@@ -490,7 +473,7 @@ def _period_costs_accurate(
         )
 
         period_costs[i] = (
-            hedge_fractions * volumes * fwd_curve
+            hedge_fractions * volumes * fwd_paid[i]
             + (1.0 - hedge_fractions) * volumes * price_path
         )
 

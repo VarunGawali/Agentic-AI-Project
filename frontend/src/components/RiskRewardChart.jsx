@@ -67,7 +67,7 @@ const CustomTooltip = ({ active, payload }) => {
             background: dotColor(d),
           }}
         />
-        {STRATEGY_LABELS[d.strategy_type] ?? d.strategy_type}{d.look_ahead && ' † optimistic'}
+        {STRATEGY_LABELS[d.strategy_type] ?? d.strategy_type}
         {d.accepted && (
           <span style={{ color: '#4caf7d', fontWeight: 700, marginLeft: 4 }}>
             ★ Selected

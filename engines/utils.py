@@ -7,6 +7,20 @@ from __future__ import annotations
 import numpy as np
 
 
+def forward_when_hedged(paths: np.ndarray, fwd_curve: np.ndarray) -> np.ndarray:
+    """
+    Forward price paid by strategies that decide one period before delivery.
+
+    Period t is hedged at the end of period t-1. By then the forward has moved
+    with spot, keeping today's curve shape: S[t-1] * F0[t] / F0[t-1]. Period 0
+    is hedged now, at today's forward. Shape of paths and result: (n, horizon).
+    """
+    prices = np.empty_like(paths, dtype=float)
+    prices[:, 0] = fwd_curve[0]
+    prices[:, 1:] = paths[:, :-1] * (fwd_curve[1:] / fwd_curve[:-1])
+    return prices
+
+
 def resolve_forward_curve(
     forward_price,
     horizon: int,

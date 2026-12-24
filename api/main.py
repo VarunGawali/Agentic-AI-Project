@@ -58,7 +58,6 @@ from contracts import (
 
 from agent.langgraph_workflow import run_agent
 from engines.cost_simulator import simulate_cost
-from engines.strategy_library import is_path_dependent
 from engines.forward_curve import build_parametric_curve, implied_annual_carry
 from data.loader import load_forward_curve
 
@@ -602,9 +601,6 @@ def recommend(req: RecommendRequest) -> dict:
                     "execution_risk": round(record.score.execution_risk / 1e6, 2),
                     "blended": round(record.score.blended, 4),
                     "accepted": bool(record.accepted),
-                    # Simulated costs of these strategies use the month's spot
-                    # price before choosing that month's hedge.
-                    "look_ahead": is_path_dependent(record.params),
                     "note": record.note,
                 }
             )

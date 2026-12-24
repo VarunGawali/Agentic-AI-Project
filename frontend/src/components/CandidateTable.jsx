@@ -31,7 +31,7 @@ export default function CandidateTable({ candidates }) {
             const delta = noHedge ? (c.expected_cost - noHedge.expected_cost) : null
             return (
               <tr key={i} className={c.accepted ? 'winner' : ''}>
-                <td>{LABELS[c.strategy_type] ?? c.strategy_type}{c.look_ahead && ' †'}</td>
+                <td>{LABELS[c.strategy_type] ?? c.strategy_type}</td>
                 <td>{c.hedge_pct}%</td>
                 <td>{c.expected_cost.toFixed(2)}</td>
                 <td>{c.cvar.toFixed(2)}</td>
@@ -50,12 +50,6 @@ export default function CandidateTable({ candidates }) {
           })}
         </tbody>
       </table>
-      {candidates.some(c => c.look_ahead) && (
-        <p style={{ fontSize: 11, color: '#888', margin: '8px 0 0' }}>
-          † Optimistic: these benchmarks see each period's spot price before hedging at
-          today's forward price, so their costs are not comparable with the optimizer's.
-        </p>
-      )}
     </div>
   )
 }
