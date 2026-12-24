@@ -22,11 +22,13 @@ Sources
    Lets a user stress-test "what if the market is in X% contango/backwardation?".
 2. Real futures curve (EIA NYMEX WTI contracts RCLC1-4) via data.loader — front
    contracts are real; the tail is extrapolated with the front log-slope.
+3. Live futures curve (Yahoo Finance dated contracts), interpolated by expiry.
 """
 
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
 from hedging_assistant.contracts import ForwardCurve
 
@@ -93,6 +95,34 @@ def build_curve_from_futures(
     prices = np.concatenate([fut, tail])
 
     return ForwardCurve(prices=prices, frequency=frequency.upper(), source="eia-futures+extrap")
+
+
+def build_curve_from_dated_futures(
+    futures, spot: float, horizon: int, frequency: str = "M"
+) -> ForwardCurve:
+    """
+    Curve at each period end, interpolated between contract expiries.
+
+    futures: data.loader.fetch_live_wti_futures(); the last row is today's curve.
+    spot: price on the same day. A future only meets the spot price at expiry, so
+    purchases before the first expiry are priced between spot and that contract.
+    """
+    today = futures.iloc[-1].dropna()
+    as_of = futures.index[-1]
+    steps = range(1, horizon + 1)
+    ends = {
+        "M": lambda t: as_of + pd.DateOffset(months=t),
+        "W": lambda t: as_of + pd.Timedelta(weeks=t),
+        "D": lambda t: as_of + t * pd.offsets.BDay(),
+    }[frequency.upper()]
+    days = [(ends(t) - as_of).days for t in steps]
+    expiries = [0, *((e - as_of).days for e in today.index)]
+    quotes = [float(spot), *today]
+    if days[-1] > expiries[-1]:
+        raise ValueError("The live futures curve is shorter than the planning horizon.")
+
+    prices = np.exp(np.interp(days, expiries, np.log(quotes)))
+    return ForwardCurve(prices=prices, frequency=frequency.upper(), source="yahoo-futures")
 
 
 def implied_annual_carry(spot: float, forward_curve: ForwardCurve) -> float:

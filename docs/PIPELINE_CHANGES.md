@@ -472,3 +472,25 @@ What this does not show:
 
 `max_premium` still works but no longer binds in the live pipeline, because under this view
 hedging is never expected to cost more than waiting. The section 15 table is superseded.
+
+---
+
+## 19. Live futures curve in the dashboard
+
+The dashboard now opens on today's WTI futures curve from Yahoo Finance; "Manual curve"
+brings back the price and shape sliders. API: `use_live_curve` on `/recommend` (default
+false), with `curve_source` and `curve_as_of` in the response.
+
+- **Timing.** Prices are interpolated between spot today and each contract's expiry, at
+  the end of each planning period, so weekly and daily plans are priced correctly. The old
+  loader used contract k as period k for every frequency.
+- **Same-day spot.** EIA spot lags the curve by days. It is moved forward by the change in
+  the nearest contract, otherwise the gap would appear as a saving.
+- **Failures are visible.** If Yahoo cannot be reached the API returns 502 and the
+  dashboard says so. It never substitutes a flat curve.
+- The curve is cached for 15 minutes. Quotes can be delayed, and Yahoo's data is unofficial.
+
+A saving shown on a falling curve assumes oil stays near today's price, and the
+explanation says so. The longer the horizon, the weaker that assumption.
+
+Tests: `tests/test_live_curve.py`.

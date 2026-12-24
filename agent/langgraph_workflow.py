@@ -1077,6 +1077,8 @@ def node_explain(state: AgentState) -> dict:
                 f"expected cost {'lower' if savings_vs_no_hedge > 0 else 'higher'} by "
                 f"${abs(savings_vs_no_hedge):,.0f} ({abs(pct_savings):.1f}%)"
             )
+            if savings_vs_no_hedge > 0:
+                cost_change += " if oil stays near today's price"
         outcome = (
             f"Modelled against no hedge: {cost_change}, "
             f"CVaR {'lower' if cvar_cut >= 0 else 'higher'} by ${abs(cvar_cut):,.0f}."

@@ -58,8 +58,12 @@ from contracts import (
 
 from agent.langgraph_workflow import run_agent
 from engines.cost_simulator import simulate_cost
-from engines.forward_curve import build_parametric_curve, implied_annual_carry
-from data.loader import load_forward_curve
+from engines.forward_curve import (
+    build_curve_from_dated_futures,
+    build_parametric_curve,
+    implied_annual_carry,
+)
+from data.loader import fetch_live_wti_futures, load_forward_curve, roll_spot_forward
 
 # ---------------------------------------------------------------------------
 # Price history cache — refreshed at most once per hour to avoid repeated
@@ -67,6 +71,25 @@ from data.loader import load_forward_curve
 # ---------------------------------------------------------------------------
 _PRICE_CACHE: dict = {"df": None, "ts": 0.0}
 _PRICE_CACHE_TTL = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "3600"))
+
+
+_FUTURES_CACHE: dict = {"df": None, "ts": 0.0}
+_FUTURES_CACHE_TTL = 900
+
+
+def _get_live_futures() -> "pd.DataFrame":
+    now = time.monotonic()
+    if _FUTURES_CACHE["df"] is None or now - _FUTURES_CACHE["ts"] >= _FUTURES_CACHE_TTL:
+        try:
+            _FUTURES_CACHE["df"] = fetch_live_wti_futures()
+        except Exception as exc:
+            logger.warning("Live futures fetch failed: %s", exc)
+            raise HTTPException(
+                status_code=502,
+                detail="Live futures curve is unavailable. Switch to the manual curve or retry.",
+            ) from exc
+        _FUTURES_CACHE["ts"] = now
+    return _FUTURES_CACHE["df"]
 
 
 def _get_price_history() -> "pd.DataFrame":
@@ -141,6 +164,13 @@ class RecommendRequest(BaseModel):
             "spot, hedging costs more), <0 = backwardation (forward below spot, "
             "hedging is cheap), 0 = flat curve. Builds F_t = forward_price * "
             "(1+carry)^(t/periods_per_year)."
+        ),
+    )
+    use_live_curve: bool = Field(
+        False,
+        description=(
+            "If true, use today's WTI futures curve from Yahoo Finance; forward_price "
+            "and forward_carry are ignored. Returns 502 if it cannot be fetched."
         ),
     )
     use_eia_futures: bool = Field(
@@ -497,6 +527,9 @@ def recommend(req: RecommendRequest) -> dict:
 
     try:
         df = _get_price_history()
+        if req.use_live_curve:
+            futures = _get_live_futures()
+            df = roll_spot_forward(df, futures)
 
         history = PriceHistory(
             dates=df["date"].to_numpy(),
@@ -551,7 +584,14 @@ def recommend(req: RecommendRequest) -> dict:
         # non-flat curve is what gives the optimizer a real basis to exploit —
         # with a flat curve hedging has zero expected effect and the decision
         # collapses to a pure risk trade-off.
-        if req.use_eia_futures:
+        if req.use_live_curve:
+            forward_curve = build_curve_from_dated_futures(
+                futures,
+                spot=float(history.prices[-1]),
+                horizon=req.horizon,
+                frequency=req.frequency,
+            )
+        elif req.use_eia_futures:
             forward_curve = load_forward_curve(
                 horizon=req.horizon,
                 symbol="WTI",
@@ -652,8 +692,13 @@ def recommend(req: RecommendRequest) -> dict:
                 round(float(f), 3)
                 for f in recommendation.policy.hedge_fractions.tolist()
             ],
-            "forward_price": req.forward_price,
+            "forward_price": (
+                round(float(forward_curve.prices[0]), 2)
+                if req.use_live_curve else req.forward_price
+            ),
             "forward_carry": req.forward_carry,
+            "curve_source": forward_curve.source,
+            "curve_as_of": f"{futures.index[-1]:%Y-%m-%d}" if req.use_live_curve else None,
             "forward_curve": [round(float(x), 2) for x in forward_curve.prices.tolist()],
             "model_name": assumptions.get("forecast_model", model),
             "frequency": assumptions.get("frequency", req.frequency),
@@ -682,6 +727,8 @@ def recommend(req: RecommendRequest) -> dict:
             "assumptions": _json_safe(assumptions),
         }
 
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

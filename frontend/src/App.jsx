@@ -13,6 +13,7 @@ const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 const DEFAULT_PARAMS = {
   forward_price: 95,
   forward_carry: 0,
+  use_live_curve: true,
   barrels_per_period: 100000,
   horizon: 6,
   max_hedge: 1.0,
@@ -34,9 +35,9 @@ function StatPill({ label, value, tone = '' }) {
   )
 }
 
-function Slider({ label, value, min, max, step = 1, fmt, onChange }) {
+function Slider({ label, value, min, max, step = 1, fmt, onChange, disabled = false }) {
   return (
-    <div className="control-item">
+    <div className="control-item" style={disabled ? { opacity: 0.35 } : undefined}>
       <div className="control-label">
         <span>{label}</span>
         <span className="control-value">{fmt ? fmt(value) : value}</span>
@@ -48,6 +49,7 @@ function Slider({ label, value, min, max, step = 1, fmt, onChange }) {
         max={max}
         step={step}
         value={value}
+        disabled={disabled}
         onChange={e => onChange(Number(e.target.value))}
       />
     </div>
@@ -88,7 +90,9 @@ export default function App() {
           : p.max_hedge * 0.7
 
       const stressRes = await axios.post(`${API}/stress-test`, {
-        forward_price: p.forward_price,
+        forward_price: p.use_live_curve
+          ? recommendation.forward_curve.reduce((a, b) => a + b, 0) / recommendation.forward_curve.length
+          : p.forward_price,
         barrels_per_period: p.barrels_per_period,
         horizon: p.horizon,
         hedge_fraction: selectedHedgeFraction,
@@ -281,7 +285,31 @@ export default function App() {
         <aside className="sidebar">
           <div className="sidebar-section-title">Market Inputs</div>
 
+          <div className="model-toggle">
+            {[
+              { live: true, label: 'Live futures curve' },
+              { live: false, label: 'Manual curve' },
+            ].map(({ live, label }) => (
+              <div
+                key={label}
+                className={`model-option ${params.use_live_curve === live ? 'active' : ''}`}
+                onClick={() => handleSliderChange('use_live_curve', live)}
+              >
+                <div className="model-dot" />
+                {label}
+              </div>
+            ))}
+          </div>
+
+          {params.use_live_curve && rec?.curve_as_of && (
+            <p style={{ fontSize: 11, color: '#888', margin: '6px 0 10px' }}>
+              WTI futures, {rec.curve_as_of}: ${rec.forward_curve[0].toFixed(2)} (first period)
+              to ${rec.forward_curve.at(-1).toFixed(2)} (last)
+            </p>
+          )}
+
           <Slider
+            disabled={params.use_live_curve}
             label="Forward Price"
             value={params.forward_price}
             min={30}
@@ -292,6 +320,7 @@ export default function App() {
           />
 
           <Slider
+            disabled={params.use_live_curve}
             label="Curve Shape"
             value={params.forward_carry}
             min={-0.2}

@@ -51,6 +51,7 @@ def test_no_saving_is_claimed_when_the_curve_offers_none(no_llm):
     rec = _run(0.0)
     assert abs(rec.cost.mean / _no_hedge(rec) - 1) < 0.001
     assert "expected cost about the same" in rec.rationale
+    assert "if oil stays near today's price" in _run(-0.1).rationale
 
 
 def test_rationale_does_not_claim_savings_without_a_hedge(no_llm, spot_view):
