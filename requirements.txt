@@ -20,3 +20,4 @@ optuna
 cvxpy
 openai
 yfinance
+xlrd

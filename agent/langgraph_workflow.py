@@ -823,6 +823,39 @@ def node_evaluate_family(state: AgentState) -> dict:
 # Node: explore_collect  (fan-in: merge family results, add CVaR-LP, build records)
 # ---------------------------------------------------------------------------
 
+def solve_schedule(
+    forecast_obj, exposure: ExposureBook, risk: RiskAppetite, forward_price, daily_prices
+) -> "tuple[StrategyParams, np.ndarray | None]":
+    """The recommended CVaR-LP schedule and the hedge prior it was pulled toward."""
+    try:
+        hedge_prior = compute_hedge_prior(
+            forecast_obj=forecast_obj,
+            forward_price=forward_price,
+            # Daily prices: the trigger compares spot with a 21-day average.
+            price_history=daily_prices,
+            max_hedge=risk.max_hedge,
+        )
+    except Exception as exc:
+        logger.warning("[solve_schedule] hedge_prior failed (%s); LP unregularized.", exc)
+        hedge_prior = None
+
+    params = optimize_cvar_lp_params(
+        forecast_obj=forecast_obj,
+        exposure=exposure,
+        forward_price=forward_price,
+        cvar_alpha=risk.cvar_alpha,
+        cost_weight=risk.w_cost,
+        cvar_weight=risk.w_cvar,
+        opportunity_weight=risk.w_opportunity,
+        execution_weight=risk.w_execution,
+        max_hedge=risk.max_hedge,
+        hedge_prior=hedge_prior,
+        deviation_weight=HEDGE_PRIOR_WEIGHT,
+        max_premium=risk.max_premium,
+    )
+    return params, hedge_prior
+
+
 def node_explore_collect(state: AgentState) -> dict:
     """
     Collect benchmark results from the fan-out, solve the CVaR-LP,
@@ -842,31 +875,8 @@ def node_explore_collect(state: AgentState) -> dict:
     # --- CVaR-LP schedule: this is the recommendation (see node_decide) ---
     # A solver failure propagates: substituting a benchmark would silently
     # change what is being recommended.
-    try:
-        hedge_prior = compute_hedge_prior(
-            forecast_obj=forecast_obj,
-            forward_price=forward_price,
-            # Daily prices: the trigger compares spot with a 21-day average.
-            price_history=state["history"].prices,
-            max_hedge=risk.max_hedge,
-        )
-    except Exception as exc:
-        logger.warning("[node_explore_collect] hedge_prior failed (%s); LP unregularized.", exc)
-        hedge_prior = None
-
-    cvar_lp_params = optimize_cvar_lp_params(
-        forecast_obj=forecast_obj,
-        exposure=exposure,
-        forward_price=forward_price,
-        cvar_alpha=risk.cvar_alpha,
-        cost_weight=risk.w_cost,
-        cvar_weight=risk.w_cvar,
-        opportunity_weight=risk.w_opportunity,
-        execution_weight=risk.w_execution,
-        max_hedge=risk.max_hedge,
-        hedge_prior=hedge_prior,
-        deviation_weight=HEDGE_PRIOR_WEIGHT,
-        max_premium=risk.max_premium,
+    cvar_lp_params, hedge_prior = solve_schedule(
+        forecast_obj, exposure, risk, forward_price, state["history"].prices
     )
     all_results.extend(
         evaluate_candidates(

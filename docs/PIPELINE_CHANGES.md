@@ -388,3 +388,46 @@ penalty decides the comparison with a flat 100% hedge:
 | Hedge 100% now | 57.14 | 4.56 | 61.70 |
 
 Whether the prior earns its place needs a backtest on real futures prices.
+
+---
+
+## 17. Backtest on real futures prices
+
+`python -m hedging_assistant.backtest.hedge_backtest`. 358 month-end decisions, January
+1994 to November 2023, each hedging the next four months with contracts 1-4 at that day's
+settlement and buying at each contract's final settlement. Hedges pay $0.05/bbl. Data: EIA
+(RCLC1-4, public, ends April 2024). Yahoo Finance serves the live curve but had no data
+for any expired contract tried, so it cannot supply history.
+
+Percentages are of the futures-curve cost on the decision date. "Overrun" is cost above it.
+
+| | Saving vs no hedge | 90% interval | Worst 5% overrun | Worst overrun |
+|---|---|---|---|---|
+| No hedge | - | - | 31.1% | 72.3% |
+| 50% hedge | 0.91% | -0.27 to 2.03 | 15.6% | 36.2% |
+| **CVaR-LP** (average hedge 85%) | 1.65% | -0.51 to 3.71 | 9.5% | 27.3% |
+| Constant 85% | 1.56% | -0.46 to 3.47 | 4.8% | 10.9% |
+| 100% hedge | 1.83% | -0.54 to 4.07 | 0.3% | 0.4% |
+
+- **Risk reduction is large.** The LP cuts the worst-5% overrun by about 70%.
+- **Savings are not proven.** Every interval over the full period includes zero. The LP saved
+  2.94% in 1994-2008 and 0.35% in 2009-2023.
+- **The LP does not beat simple hedging.** Its timing added 0.09% (-0.14 to +0.35) over a
+  constant 85% hedge, with twice the worst-5% overrun. A 100% hedge did better on both
+  measures. Overrun is measured against the curve, so a full hedge is near zero by design.
+- **Where it fails.** Five of the eight worst overruns followed price falls that left steep
+  contango (February 2009, January to March 2016, March 2020): the premium limit forced
+  a small hedge just before prices recovered.
+
+Exploratory, run after seeing the results above, so treat as hypotheses:
+
+| Variant | Average hedge | Saving | Worst 5% overrun |
+|---|---|---|---|
+| Prior, 0% limit | 77% | 1.68% | 14.9% |
+| **Prior, 1% limit (current)** | 85% | 1.65% | 9.5% |
+| Prior, 5% limit | 87% | 1.85% | 5.6% |
+| No prior, 1% limit | 96% | 1.57% | 7.7% |
+| No prior, 5% limit | 100% | 1.75% | 1.9% |
+
+Limits: four-month horizon (the app defaults to six), overlapping decisions, no margin or
+credit cost, default risk weights only, and the agent's LLM steps are not involved.
