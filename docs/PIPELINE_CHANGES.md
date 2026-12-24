@@ -304,8 +304,8 @@ These are model outputs on invented curves, not evidence of savings.
 
 Known issues:
 - The benchmark simulator had look-ahead bias. Fixed in section 14.
-- **Cliff.** The savings constraint takes the hedge from 55-90% to 0% between +6% and
-  +10% carry, leaving all tail risk open.
+- **Cliff.** The hedge dropped from 55-90% to 0% between +6% and +10% carry. Fixed in
+  section 15.
 - The flat-curve saving comes from the forecast mean sitting above spot (section 11).
 
 Tests: `tests/test_decision.py`.
@@ -338,3 +338,29 @@ modelled cost and CVaR: the pull towards the hedge prior keeps the LP below 100%
 the score does not count that. Any benchmark result produced before this fix is invalid.
 
 Tests: `tests/test_no_look_ahead.py` (all 9 fail on the old simulator).
+
+---
+
+## 15. The LP may pay up to a 1% premium
+
+The savings constraint is now `E[hedged cost] <= (1 + max_premium) * E[no-hedge cost]`.
+`RiskAppetite.max_premium` and the `/recommend` field `max_premium` default to 0.01; 0
+restores the strict rule. The premium is a limit, not a target: the LP pays it only when
+its objective improves. The explanation now says when expected cost is higher.
+
+Real WTI spot history (ends January 2019), parametric curves, default weights, 6 months:
+
+| Annual carry | Hedge, strict rule | Hedge, 1% limit | Extra expected cost | CVaR ($M), strict to 1% |
+|---|---|---|---|---|
+| -10% to +6% | 55-100% | unchanged | none | unchanged |
+| +8% | 0-95%, erratic | 54% to 88% | 0.06% | 37.7 to 31.3 |
+| +10% | 0% | 53% to 85% | 0.48% | 40.6 to 31.8 |
+| +15% | 0% | 44% to 52% | 1.00% | 40.6 to 34.8 |
+| +20% | 0% | 38% to 25% | 1.00% | 40.6 to 37.2 |
+| +30% | 0% | 34% to 7% | 1.00% | 40.6 to 38.7 |
+
+Known issues:
+- **The blended score disagrees with the LP in contango.** At +10% the LP ranks 45th of
+  46. The score rescales each factor to its range across the candidates, so a $0.2M cost
+  spread counts as much as a $12M CVaR spread; the LP weighs both in dollars.
+- `engines/mpc.py` (not used by the live workflow) still applies the strict rule.

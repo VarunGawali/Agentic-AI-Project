@@ -41,9 +41,26 @@ def test_schedule_responds_to_the_forward_curve(no_llm):
 
 
 def test_rationale_does_not_claim_savings_without_a_hedge(no_llm):
-    rec = _run(0.2)
+    rec = _run(0.2, max_premium=0.0)
     assert rec.policy.hedge_fractions.max() < 0.005
     assert "No hedge is recommended" in rec.rationale
+
+
+def _no_hedge(rec):
+    return rec.assumptions["forecast_obj"].paths.mean(axis=0).sum() * 1e5
+
+
+@pytest.mark.parametrize("premium", [0.005, 0.01])
+def test_premium_buys_a_hedge_but_never_exceeds_its_limit(no_llm, premium):
+    rec = _run(0.3, max_premium=premium)
+    extra = rec.cost.mean / _no_hedge(rec) - 1
+    assert rec.policy.hedge_fractions.mean() > 0.05
+    assert 0 < extra <= premium + 1e-5
+    assert "expected cost higher by $" in rec.rationale
+
+
+def test_default_premium_is_one_percent():
+    assert RiskAppetite().max_premium == 0.01
 
 
 def test_max_hedge_is_respected(no_llm):

@@ -866,6 +866,7 @@ def node_explore_collect(state: AgentState) -> dict:
         max_hedge=risk.max_hedge,
         hedge_prior=hedge_prior,
         deviation_weight=HEDGE_PRIOR_WEIGHT,
+        max_premium=risk.max_premium,
     )
     all_results.extend(
         evaluate_candidates(
@@ -1040,15 +1041,16 @@ def node_explain(state: AgentState) -> dict:
     # The savings figure is a model estimate, not a validated result.
     if float(np.max(policy.hedge_fractions)) < 0.005:
         outcome = (
-            "No hedge is recommended: hedging may not raise expected cost, and on this "
-            "forward curve the optimizer found none worth making. Price risk stays open."
+            f"No hedge is recommended: within the {risk.max_premium:.1%} premium limit, the "
+            "optimizer found none worth making on this forward curve. Price risk stays open."
         )
     else:
         cvar_cut = no_hedge_cost.cvar - best_cost.cvar
+        direction = "lower" if savings_vs_no_hedge >= 0 else "higher"
         outcome = (
-            f"Modelled against no hedge: expected cost lower by "
-            f"${savings_vs_no_hedge:,.0f} ({pct_savings:.1f}%), "
-            f"CVaR lower by ${cvar_cut:,.0f}."
+            f"Modelled against no hedge: expected cost {direction} by "
+            f"${abs(savings_vs_no_hedge):,.0f} ({abs(pct_savings):.1f}%), "
+            f"CVaR {'lower' if cvar_cut >= 0 else 'higher'} by ${abs(cvar_cut):,.0f}."
         )
 
     llm = _get_llm()
@@ -1114,6 +1116,7 @@ def node_explain(state: AgentState) -> dict:
                 "w_opportunity": risk.w_opportunity,
                 "w_execution": risk.w_execution,
             },
+            "max_premium": risk.max_premium,
             "market_context": market_ctx,
             "selected_strategy_type": best_params.strategy_type.value,
             "trace_messages": state.get("trace_messages", []),

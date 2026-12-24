@@ -98,6 +98,9 @@ class RiskAppetite:
 
     These weights drive the scorer.
     They do not need to sum to 1.
+
+    max_premium is a limit, not a weight: how far the recommended schedule's
+    expected cost may exceed the expected no-hedge cost (0.01 = 1%).
     """
 
     w_cost: float = 1.0
@@ -106,6 +109,7 @@ class RiskAppetite:
     w_execution: float = 0.25
     cvar_alpha: float = 0.95
     max_hedge: float = 1.0
+    max_premium: float = 0.01
 
     def __post_init__(self):
         weights = {
@@ -124,6 +128,9 @@ class RiskAppetite:
 
         if not 0 <= self.max_hedge <= 1:
             raise ValueError("max_hedge must be between 0 and 1")
+
+        if not 0 <= self.max_premium <= 1:
+            raise ValueError("max_premium must be between 0 and 1")
 
 
 @dataclass

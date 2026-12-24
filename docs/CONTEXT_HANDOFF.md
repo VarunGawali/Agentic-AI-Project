@@ -4,7 +4,7 @@ Branch: `claude/eloquent-allen-tyih6a` (pushed through commit `7b3782b`).
 Full change history/rationale also lives in `docs/PIPELINE_CHANGES.md` (sections
 1-9 = earlier session work, section 10 = most recent work, below).
 
-> **Partly superseded.** Sections 11 to 14 of `docs/PIPELINE_CHANGES.md` take
+> **Partly superseded.** Sections 11 to 15 of `docs/PIPELINE_CHANGES.md` take
 > precedence. In particular: the forecaster is now HAR + GARCH with no XGBoost and no
 > drift term; the CVaR-LP schedule is always the recommendation and the
 > other strategies are benchmarks; and no savings figure has been validated on real futures prices.
@@ -41,7 +41,7 @@ EIA/Yahoo price history
      Yahoo Finance dated WTI futures (NEW)
   -> Hedge Prior: closed-form "Curve Diagnosis" per-period hedge shape (NEW)
   -> Constrained CVaR-LP (CVXPY): minimizes cost+CVaR+execution, regularized
-     toward the Hedge Prior, s.t. E[hedged cost] <= E[no-hedge cost] (NEW)
+     toward the Hedge Prior, s.t. E[hedged cost] <= 1.01 * E[no-hedge cost]
   -> Recommendation + benchmarks (staggered/trigger/vol/hybrid as chart-only
      comparisons, not real candidates — no directional edge exists for them)
   -> LLM (Azure OpenAI): market context -> engine parameters, executive

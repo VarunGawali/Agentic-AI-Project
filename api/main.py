@@ -162,6 +162,12 @@ class RecommendRequest(BaseModel):
         le=24,
         description="Forecast and procurement horizon.",
     )
+    max_premium: float = Field(
+        default=0.01,
+        ge=0.0,
+        le=0.10,
+        description="Expected cost allowed above the no-hedge cost (0.01 = 1%)",
+    )
     max_hedge: float = Field(
         1.0,
         ge=0,
@@ -515,6 +521,7 @@ def recommend(req: RecommendRequest) -> dict:
             w_execution=req.execution_weight,
             cvar_alpha=0.95,
             max_hedge=req.max_hedge,
+            max_premium=req.max_premium,
         )
 
         # Model mapping:

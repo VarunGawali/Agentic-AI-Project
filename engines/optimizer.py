@@ -67,6 +67,7 @@ def optimize_cvar_lp(
     hedge_prior: "np.ndarray | None" = None,
     deviation_weight: float = 0.0,
     enforce_savings_constraint: bool = True,
+    max_premium: float = 0.0,
 ) -> np.ndarray:
     """
     Solve for optimal per-period hedge fractions using a 4-factor LP/QP.
@@ -96,10 +97,10 @@ def optimize_cvar_lp(
         reformulation transparently across CLARABEL/ECOS/SCS).
 
     enforce_savings_constraint (default True): adds the hard constraint
-        E[hedged_cost] <= E[no_hedge_cost]
-    so only schedules that are expected to be at least as cheap as not
-    hedging are ever considered. f=0 always satisfies this with equality, so
-    the feasible region is never empty.
+        E[hedged_cost] <= (1 + max_premium) * E[no_hedge_cost]
+    max_premium is the extra expected cost accepted in exchange for less risk;
+    at 0 only schedules at least as cheap as not hedging are considered. f=0
+    always satisfies this, so the feasible region is never empty.
 
     CVaR linearization (Rockafellar-Uryasev):
         CVaR_alpha = z + 1 / ((1 - alpha) * N) * sum(u)
@@ -177,6 +178,9 @@ def optimize_cvar_lp(
 
     if deviation_weight < 0:
         raise ValueError("deviation_weight cannot be negative")
+
+    if max_premium < 0:
+        raise ValueError("max_premium cannot be negative")
 
     if hedge_prior is not None:
         hedge_prior = np.asarray(hedge_prior, dtype=float)
@@ -263,10 +267,10 @@ def optimize_cvar_lp(
     ]
 
     if enforce_savings_constraint:
-        # Only schedules at least as cheap in expectation as no-hedge are
-        # admissible. f=0 satisfies this with equality, so this can never make
-        # the problem infeasible.
-        constraints.append(mean_cost <= cp.sum(no_hedge_costs) / n_paths)
+        # f=0 always satisfies this, so it can never make the problem infeasible.
+        constraints.append(
+            mean_cost <= (1.0 + max_premium) * float(no_hedge_costs.mean())
+        )
 
     problem = cp.Problem(objective, constraints)
 
@@ -362,11 +366,12 @@ def optimize_cvar_lp_params(
     hedge_prior: "np.ndarray | None" = None,
     deviation_weight: float = 0.0,
     enforce_savings_constraint: bool = True,
+    max_premium: float = 0.0,
 ) -> StrategyParams:
     """
     Convenience wrapper:
         optimize 4-factor LP fractions (optionally regularized toward a
-        hedge_prior and/or constrained to never exceed expected no-hedge cost)
+        hedge_prior and/or constrained to stay within max_premium of expected no-hedge cost)
         convert them directly into StrategyParams(strategy_type=CVAR_LP)
     """
 
@@ -385,6 +390,7 @@ def optimize_cvar_lp_params(
         hedge_prior=hedge_prior,
         deviation_weight=deviation_weight,
         enforce_savings_constraint=enforce_savings_constraint,
+        max_premium=max_premium,
     )
 
     return cvar_lp_params_from_fractions(
